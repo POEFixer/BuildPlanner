@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.0.3
+
+- Path of Exile 2 1.0: the passive tree, your character's points, hovered items and the Skills panel are read from the new game version again.
+- Free points count what the game counts: points granted by passives (main tree, weapon sets, ascendancy) and, new in 1.0, ascendancy passives taken with weapon set points.
+
 ## 1.0.2
 
 - Built with the current plugin SDK headers (desktop 396: the Well of Souls offers; desktop 395: merchant tab listings and item granted skills). Nothing changes in what the plugin does.

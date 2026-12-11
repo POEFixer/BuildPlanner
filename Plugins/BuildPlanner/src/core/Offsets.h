@@ -10,8 +10,10 @@
 // "diagnostics" group); keys starting with '_' are comments. Unknown keys and bad values are reported
 // and ignored, never fatal.
 //
-// Sources: memory snapshots of the 0.5.5 client of 2026-11-16. How each field was found, and how to
-// find it again after a patch: docs/OFFSETS.md (section 4 per group; section 6 to ship new values).
+// Sources: memory snapshots of the 0.5.5 client of 2026-11-16; for PoE2 1.0 (2026-12-11) every field
+// the 1.0 executable moved was re-derived from its code (the test captures stay 0.5.5 captures:
+// tests/ReaderFixtures.h names their layout). How each field was found, and how to find it again after
+// a patch: docs/OFFSETS.md (section 4 per group; section 6 to ship new values).
 //
 // Threads: Offsets is a plain value. App loads it once in Start (render thread) and hands copies to
 // the readers; nothing mutates a copy afterwards.
@@ -29,15 +31,15 @@ namespace bp {
 // Adding a field: add a line here and the same key to data/offsets.json (the test fails otherwise).
 #define BP_OFFSET_FIELDS(X)                                                                                                    \
     /* ---- passive tree panel (docs/OFFSETS.md section 4.1) ---- */                                                           \
-    X(treePanelSlot, 0x718, "tree", "UiRootStruct: -> passive tree panel. A shortcut only: the panel must pass the structural test") \
+    X(treePanelSlot, 0x770, "tree", "UiRootStruct: -> passive tree panel. A shortcut only: the panel must pass the structural test") \
     X(canvasChildIndex, 2, "tree", "tree panel child index of the pan/zoom canvas (shortcut; the canvas is found by its child count)") \
     X(nodeSkillInfo, 0x2C8, "tree", "node element: -> SkillInfo")                                                              \
     X(skillInfoRow, 0x00, "tree", "SkillInfo: -> PassiveSkills.dat row (unaligned pointer)")                                   \
     X(rowGraphId, 0x30, "tree", "PassiveSkills row: u16 PassiveSkillGraphId (the Path of Building node id)")                   \
     X(rowIdString, 0x00, "tree", "PassiveSkills row: -> UTF-16 Id string (diagnostics only)")                                  \
-    X(nodeState, 0x648, "tree", "node element: u8 allocation: 0 allocated, 1 Weapon Set I, 2 Weapon Set II, 4 not allocated")  \
-    X(nodeKind, 0x640, "tree", "node element: u8 kind: 0 normal, 1 jewel socket, 3 mastery art, 4/7 hidden (optional)")        \
-    X(nodeAttrIcon, 0x508, "tree", "node element: -> attribute-choice texture object, 0 unless an allocated attribute node (optional)") \
+    X(nodeState, 0x641, "tree", "node element: u8 allocation: 0 allocated, 1 Weapon Set I, 2 Weapon Set II, 4 not allocated")  \
+    X(nodeKind, 0x639, "tree", "node element: u8 kind: 0 normal, 1 jewel socket, 3 mastery art, 4/7 hidden, 9 quest reward (optional)") \
+    X(nodeAttrIcon, 0x500, "tree", "node element: -> attribute-choice texture object, 0 unless an allocated attribute node (optional)") \
     X(attrIconPath, 0x08, "tree", "attribute texture object: -> texture path string (plusstrength / plusdexterity / plusintelligence)") \
     X(nodeTooltipAttach, 0x120, "tree", "node element: -> array of {UiElement* tooltip, float2 anchor, u64} (diagnostics; read as uiElemTooltips)") \
     X(elemEffectiveScale, 0xF8, "tree", "any UI element: float effective scale; on the canvas it must equal canvasRect.w / canvas.w") \
@@ -47,22 +49,24 @@ namespace bp {
     X(serverDataPsdVector, 0x48, "character", "ServerData: std::vector<PSD*>; [0] must equal the PSD")                         \
     X(treePanelPsdA, 0x510, "character", "tree panel: -> PSD (cross-check holder)")                                            \
     X(treePanelPsdB, 0xC10, "character", "tree panel: -> PSD (cross-check holder)")                                            \
-    X(passiveObjSlot, 0x7658, "character", "PSD: -> passive allocation object")                                                \
-    X(passiveObjAlias, 0x7650, "character", "PSD: holds the passive object + objSelfBias")                                     \
+    X(passiveObjSlot, 0x7918, "character", "PSD: -> passive allocation object")                                                \
+    X(passiveObjAlias, 0x7910, "character", "PSD: holds the passive object + objSelfBias")                                     \
     X(objSelfBias, 0x10, "character", "the alias and objSelfA hold the object's address plus this")                            \
     X(objSelfA, 0x18, "character", "passive object: == object + objSelfBias")                                                  \
     X(objSelfB, 0x20, "character", "passive object: == object")                                                                \
-    X(objAllocated, 0x1B8, "character", "passive object: std::vector<u32> allocated: low16 graph id (ascending), byte 2 weapon set 0/1/2") \
-    X(objAttributes, 0x1E8, "character", "passive object: std::vector<u32> attribute choices: low16 node id, high16 option id") \
-    X(objGranted, 0x200, "character", "passive object: std::vector<u16> nodes granted by items (not paid with points)")        \
-    X(objJewelSockets, 0x230, "character", "passive object: std::vector of jewel socket records")                              \
+    X(objAllocated, 0x1C0, "character", "passive object: std::vector<u32> allocated: low16 graph id (ascending), byte 2 weapon set 0/1/2") \
+    X(objAttributes, 0x1F0, "character", "passive object: std::vector<u32> attribute choices: low16 node id, high16 option id") \
+    X(objGranted, 0x208, "character", "passive object: std::vector<u16> nodes granted by items (not paid with points)")        \
+    X(objJewelSockets, 0x238, "character", "passive object: std::vector of jewel socket records")                              \
     X(jewelSocketStride, 0x18, "character", "jewel socket record size")                                                        \
     X(jewelSocketGraphId, 0x10, "character", "jewel socket record: u16 graph id")                                              \
-    X(objLevel, 0x2D4, "character", "passive object: i32 character level")                                                     \
-    X(objQuestPoints, 0x2D8, "character", "passive object: i32 passive points from quests")                                    \
-    X(objWeaponSetPoints, 0x2DC, "character", "passive object: i32 weapon set points, the TOTAL per set")                      \
-    X(objAscPointsA, 0x2E8, "character", "passive object: i32 ascendancy points (total or spent; the order is not settled)")   \
-    X(objAscPointsB, 0x2EC, "character", "passive object: i32 ascendancy points (the other one)")                              \
+    X(objLevel, 0x2E0, "character", "passive object: i32 character level")                                                     \
+    X(objQuestPoints, 0x2E4, "character", "passive object: i32 passive points from quests (the game's extra skill points)")     \
+    X(objWeaponSetPoints, 0x2E8, "character", "passive object: i32 weapon set points per set (the game's specialisation points)") \
+    X(objAscPointsA, 0x2EC, "character", "passive object: i32 ascendancy points (the game's ascendancy skill points)")          \
+    X(objPointsFromPassives, 0x2F0, "character", "passive object: i32 passive points granted by passives, added to the main tree's (0 = not read)") \
+    X(objWeaponSetPointsFromPassives, 0x2F4, "character", "passive object: i32 weapon set points granted by passives, added to each set's (0 = not read)") \
+    X(objAscPointsFromPassives, 0x2F8, "character", "passive object: i32 ascendancy points granted by passives, added to objAscPointsA (0 = not read)") \
     X(psdScanFrom, 0x200, "character", "fallback scan of UiRootStruct for the PSD slot: from")                                 \
     X(psdScanTo, 0x600, "character", "fallback scan of UiRootStruct for the PSD slot: to (exclusive)")                         \
     X(objScanFrom, 0x6000, "character", "fallback scan of the PSD for the passive object slot: from")                          \
@@ -70,27 +74,27 @@ namespace bp {
     X(vecScanFrom, 0x100, "character", "fallback scan of the passive object for the allocated vector: from")                   \
     X(vecScanTo, 0x300, "character", "fallback scan of the passive object for the allocated vector: to (exclusive)")           \
     /* ---- diagnostics only: shown, NEVER compared (they change with every build of the game) ---- */                         \
-    X(nodeVtableRva, 0x30D13F8, "diagnostics", "node element vtable RVA on the reference client (never compared)")             \
-    X(groupVtableRva, 0x2F962D0, "diagnostics", "group container vtable RVA on the reference client (never compared)")         \
-    X(ascContainerVtableRva, 0x30C1378, "diagnostics", "ascendancy container vtable RVA on the reference client (never compared)") \
-    X(passiveObjVtableRva, 0x33BA6F0, "diagnostics", "passive object vtable RVA on the reference client (never compared)")     \
+    X(nodeVtableRva, 0x359EC98, "diagnostics", "node element vtable RVA on the reference client (never compared)")             \
+    X(groupVtableRva, 0x3440F88, "diagnostics", "group container vtable RVA on the reference client (never compared)")         \
+    X(ascContainerVtableRva, 0x35968B0, "diagnostics", "ascendancy container vtable RVA on the reference client (never compared)") \
+    X(passiveObjVtableRva, 0x3A89E30, "diagnostics", "passive object vtable RVA on the reference client (never compared)")     \
     /* ======== gear / skills block (docs/OFFSETS.md sections 4.4 to 4.7) ======== */                                          \
     /* ---- UI manager and hover ---- */                                                                                       \
     X(uiElemSelf, 0x08, "hover", "any UI element: self pointer (validates a hovered pointer)")                                 \
     X(uiElemMgr, 0x90, "hover", "any UI element: -> UI manager")                                                               \
-    X(mgrRoot, 0x688, "hover", "UI manager: -> true UI root (must equal the parent of the panel root)")                        \
-    X(mgrHovered, 0x698, "hover", "UI manager: -> element under the mouse (may be stale: validate)")                           \
-    X(mgrMouseX, 0x71C, "hover", "UI manager: i32 mouse x, client px")                                                         \
-    X(mgrMouseY, 0x720, "hover", "UI manager: i32 mouse y, client px")                                                         \
-    X(mgrTooltipOwner, 0x760, "hover", "UI manager: -> element whose item tooltip is shown, 0 none")                           \
+    X(mgrRoot, 0x760, "hover", "UI manager: -> true UI root (must equal the parent of the panel root)")                        \
+    X(mgrHovered, 0x770, "hover", "UI manager: -> element under the mouse (may be stale: validate)")                           \
+    X(mgrMouseX, 0x80C, "hover", "UI manager: i32 mouse x, client px")                                                         \
+    X(mgrMouseY, 0x810, "hover", "UI manager: i32 mouse y, client px")                                                         \
+    X(mgrTooltipOwner, 0x850, "hover", "UI manager: -> element whose item tooltip is shown, 0 none")                           \
     X(itemElEntity, 0x4E0, "hover", "inventory item element: -> item entity")                                                  \
     X(itemElTooltip, 0x598, "hover", "inventory item element: -> its tooltip element (ParentPtr == the item element)")         \
     X(uiElemTooltips, 0x120, "hover", "any UI element: std::vector of its tooltips {UiElement* tooltip, float2 anchor, u64} (tooltip ParentPtr == the element)") \
     X(uiTooltipStride, 0x18, "hover", "tooltip vector entry size (the tooltip element pointer at +0)")                          \
     /* ---- equipment slots and inventories ---- */                                                                            \
     X(equipContainerChildIndex, 5, "gear", "inventory panel child index of the equipment container (shortcut)")                \
-    X(uiInventoryPtr, 0x6F8, "gear", "inventory-bound UI element: -> InventoryStruct (only valid on inventory elements)")      \
-    X(uiSlotCell, 0x710, "gear", "inventory-bound UI element: four u32 col, row, w, h of the slot inside its inventory")       \
+    X(uiInventoryPtr, 0x680, "gear", "inventory-bound UI element: -> InventoryStruct (only valid on inventory elements)")      \
+    X(uiSlotCell, 0x690, "gear", "inventory-bound UI element: four u32 col, row, w, h of the slot inside its inventory")       \
     X(invDatRow, 0x144, "gear", "InventoryStruct: u32 Inventories.dat row index (the reliable identity)")                      \
     X(invBoxes, 0x150, "gear", "InventoryStruct: two i32 TotalBoxes x, y")                                                     \
     X(invItems, 0x170, "gear", "InventoryStruct: std::vector<InventoryItemStruct*>, one entry per CELL (dedupe by pointer)")   \
@@ -117,7 +121,7 @@ namespace bp {
     X(invRowSkillSlots, 62, "gems", "Inventories.dat row of SkillSlots1 (the character's skill gems)")                         \
     X(invRowAscendancySkills, 95, "gems", "Inventories.dat row of AscendancySkills1")                                          \
     /* ---- Skills panel ---- */                                                                                               \
-    X(skillsPanelSlot, 0x740, "skills", "UiRootStruct: -> Skills panel (shortcut: validated by the structural recipe)")        \
+    X(skillsPanelSlot, 0x798, "skills", "UiRootStruct: -> Skills panel (shortcut: validated by the structural recipe)")        \
     X(bigSocketRow, 0x310, "skills", "big socket element: u32 Inventories.dat row of the skill gem's inventory")               \
     X(bigSocketSlot, 0x314, "skills", "big socket element: u32 slot x of the skill gem")                                       \
     X(supSocketOwnerRow, 0x308, "skills", "support socket element: u32 owner gem's Inventories.dat row")                       \
@@ -149,7 +153,7 @@ enum class OffsetSource : uint8_t { BuiltIn = 0, DataFile = 1, ConfigFile = 2 };
 // The largest value a field outside the "diagnostics" group may take. Every offset,
 // index and row of the reference client is far below it (the largest, objScanTo, is 0x9000); a larger
 // value is a typo or a "disable" placeholder such as 0xFFFFFFFF, and the readers' bounds arithmetic is
-// written for plausible offsets only. The diagnostics group holds module RVAs (0x33BA6F0) and is
+// written for plausible offsets only. The diagnostics group holds module RVAs (the vtables) and is
 // never used to read.
 inline constexpr uint32_t kMaxOffsetValue = 0x100000;
 

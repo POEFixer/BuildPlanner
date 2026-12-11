@@ -12,8 +12,14 @@
 // overlay of that part draws nothing): the self-pointer pair of the object, the vtable inside the
 // module image, vector headers sane (count <= 400, 4-byte entries, ids strictly ascending), >= 90 %
 // of the ids known to the tree data, level 1..100 and equal to the SDK's player level, quest points
-// 0..60, ascendancy points 0..16, free points >= 0 (main tree and ascendancy). With the tree open the
-// node state bytes (Offsets::nodeState over TreeTable::nodes) cross-check the list.
+// and points from passives 0..60, ascendancy points and those from passives 0..16 each, free points
+// >= 0 (main tree, weapon sets and ascendancy). With the tree open the node state bytes
+// (Offsets::nodeState over TreeTable::nodes) cross-check the list.
+// TOTALS are what the game allows (its own validation of an allocation, PoE2 1.0): main tree
+// (level - 1) + quest points + points from passives; each weapon set its points + those from
+// passives; ascendancy its points + those from passives. A "from passives" field whose offset is 0
+// is not read (0.5.5 has no ascendancy one). Since 1.0 an ascendancy node can be taken with weapon
+// set points: of those only the larger set counts, as on the main tree.
 // POINTS: only nodes with Node::CostsPoint() spend one. "isFreeAllocate" nodes and the options of a
 // multiple-choice node (Pathfinder, Deadeye, Acolyte of Chayula, Gemling Legionnaire) are allocated
 // but cost nothing: counting them as spent makes "ascendancy allocated <= total" fail for every such
@@ -62,17 +68,19 @@ struct CharState {
 
     int level = 0;                             // 1..100
     int questPoints = 0;                       // passive points from quests
-    int weaponSetPoints = 0;                   // weapon set points, the TOTAL per set
-    int ascPointsTotal = 0;                    // max of the two ascendancy counters
+    int pointsFromPassives = 0;                // passive points granted by passives (main tree)
+    int weaponSetPoints = 0;                   // weapon set points, the TOTAL per set (from passives included)
+    int ascPointsTotal = 0;                    // ascendancy points, the TOTAL (from passives included)
 
     // Derived (the formulas: docs/OFFSETS.md section 4.2). Every counter here counts only nodes that
     // cost a point (Node::CostsPoint(): kNodeFreeAllocate and kNodeMultipleChoiceOption nodes cost
     // nothing):
     int mainAllocated = 0;                     // allocated main-tree nodes (any set)
-    int ascAllocated = 0;                      // allocated ascendancy nodes
-    int set1Count = 0, set2Count = 0;          // nodes allocated with Weapon Set I / II points
-    int freePoints = 0;                        // (level - 1) + questPoints - (main nodes with ordinary points
-                                               // + max(set1Count, set2Count))
+    int ascAllocated = 0;                      // ascendancy points spent: nodes with ordinary points
+                                               // + the larger of the two weapon sets' ascendancy nodes
+    int set1Count = 0, set2Count = 0;          // main-tree nodes allocated with Weapon Set I / II points
+    int freePoints = 0;                        // (level - 1) + questPoints + pointsFromPassives - (main nodes
+                                               // with ordinary points + max(set1Count, set2Count))
     int freeSet1 = 0, freeSet2 = 0;            // weaponSetPoints - set1Count / set2Count
     int freeAscPoints = 0;                     // ascPointsTotal - ascAllocated
 

@@ -1427,7 +1427,8 @@ std::string App::DiagnosticsText() const {
                           " (main " + num(c.mainAllocated) + ", ascendancy " + num(c.ascAllocated) + ", set I " + num(c.set1Count) +
                           ", set II " + num(c.set2Count) + "), free " + num(c.freePoints) + " / set " + num(c.freeSet1) + " " +
                           num(c.freeSet2) + " / ascendancy " + num(c.freeAscPoints) + ", quest points " + num(c.questPoints) +
-                          ", unknown ids " + num(c.unknownIds) + ", via scan " + YesNo(c.psdViaScan || c.objectViaScan) +
+                          ", points from passives " + num(c.pointsFromPassives) + ", set points " + num(c.weaponSetPoints) +
+                          ", ascendancy points " + num(c.ascPointsTotal) + ", unknown ids " + num(c.unknownIds) + ", via scan " + YesNo(c.psdViaScan || c.objectViaScan) +
                           ", tree cross-check " + (c.uiChecked ? num(c.uiDiffers) + " differ" : std::string("not run")));
     const GearState& g = *v.gear;
     line("equipment", std::string("found ") + YesNo(g.found) + ", problem " + Name(g.problem) + ", inventory open " +

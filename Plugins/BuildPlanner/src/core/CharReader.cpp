@@ -30,9 +30,10 @@ namespace {
 constexpr size_t kMaxListEntries = 400;
 constexpr size_t kMaxJewelSockets = 64;
 constexpr size_t kMaxPsdVector = 64;
-constexpr uint32_t kMaxObjectBlock = 0x2000;   // one read of the object (default 0x2F0 bytes)
+constexpr uint32_t kMaxObjectBlock = 0x2000;   // one read of the object (the defaults need under 0x300 bytes)
 constexpr uint32_t kMaxScanBytes = 0x4000;     // a scan range is cut to this (a bad offsets.json cannot make a huge read)
 constexpr int kMaxLevel = 100, kMaxQuestPoints = 60, kMaxAscPoints = 16, kMaxWeaponSetPoints = 100;
+constexpr int kMaxPointsFromPassives = 60;   // main tree; the weapon set and ascendancy ones take their totals' caps
 constexpr int64_t kUiCheckEveryMs = 2000;
 
 // Inventories of the player entity's class (Characters.dat Id -> the tree data's class name).
@@ -110,12 +111,18 @@ struct CharReaderImpl {
                                      {static_cast<int64_t>(o.objLevel) + shift, 4},
                                      {static_cast<int64_t>(o.objQuestPoints) + shift, 4},
                                      {static_cast<int64_t>(o.objWeaponSetPoints) + shift, 4},
-                                     {static_cast<int64_t>(o.objAscPointsA) + shift, 4},
-                                     {static_cast<int64_t>(o.objAscPointsB) + shift, 4}};
+                                     {static_cast<int64_t>(o.objAscPointsA) + shift, 4}};
         int64_t end = 8;   // the vtable
         for (const auto& f : fields) {
             if (f[0] < 0) return 0;
             end = std::max(end, f[0] + f[1]);
+        }
+        // The optional "from passives" scalars: offset 0 = not read.
+        for (const uint32_t f : {o.objPointsFromPassives, o.objWeaponSetPointsFromPassives, o.objAscPointsFromPassives}) {
+            if (f == 0) continue;
+            const int64_t at = static_cast<int64_t>(f) + shift;
+            if (at < 8) return 0;   // a shift may not put a scalar on the vtable
+            end = std::max(end, at + 4);
         }
         return end <= kMaxObjectBlock ? static_cast<uint32_t>(end) : 0;
     }
@@ -283,24 +290,31 @@ struct CharReaderImpl {
             }
         }
 
-        // Scalars.
+        // Scalars. The totals are the game's own (CharReader.h "TOTALS"); an optional field at offset 0
+        // is not read and counts 0.
+        const auto optional = [&](uint32_t field) { return field == 0 ? 0 : At<int32_t>(block, off(field)); };
         const int32_t level = At<int32_t>(block, off(o.objLevel));
         const int32_t quest = At<int32_t>(block, off(o.objQuestPoints));
         const int32_t wsp = At<int32_t>(block, off(o.objWeaponSetPoints));
         const int32_t ascA = At<int32_t>(block, off(o.objAscPointsA));
-        const int32_t ascB = At<int32_t>(block, off(o.objAscPointsB));
+        const int32_t fromPassives = optional(o.objPointsFromPassives);
+        const int32_t wspFromPassives = optional(o.objWeaponSetPointsFromPassives);
+        const int32_t ascFromPassives = optional(o.objAscPointsFromPassives);
         if (level < 1 || level > kMaxLevel || quest < 0 || quest > kMaxQuestPoints || wsp < 0 || wsp > kMaxWeaponSetPoints ||
-            ascA < 0 || ascA > kMaxAscPoints || ascB < 0 || ascB > kMaxAscPoints) {
+            ascA < 0 || ascA > kMaxAscPoints || fromPassives < 0 || fromPassives > kMaxPointsFromPassives || wspFromPassives < 0 ||
+            wspFromPassives > kMaxWeaponSetPoints || ascFromPassives < 0 || ascFromPassives > kMaxAscPoints) {
             a.problem = CharProblem::BadScalars;
             return a;
         }
         s.level = level;
         s.questPoints = quest;
-        s.weaponSetPoints = wsp;
-        s.ascPointsTotal = std::max(ascA, ascB);
+        s.pointsFromPassives = fromPassives;
+        s.weaponSetPoints = wsp + wspFromPassives;
+        s.ascPointsTotal = ascA + ascFromPassives;
 
-        // Points: only nodes that cost one (Node::CostsPoint).
-        int ordinary = 0;
+        // Points: only nodes that cost one (Node::CostsPoint). Ascendancy nodes taken with weapon set
+        // points cost the larger set's count, like the main tree's (the game's count since 1.0).
+        int ordinary = 0, ascOrdinary = 0, ascSet1 = 0, ascSet2 = 0;
         std::map<std::string, int> ascNames;
         for (const AllocatedNode& n : s.allocated) {
             const Node* node = tree.Find(n.id);
@@ -308,7 +322,9 @@ struct CharReaderImpl {
             if (node->IsAscendancy()) ++ascNames[node->ascendancy];
             if (!node->CostsPoint()) continue;
             if (node->IsAscendancy()) {
-                ++s.ascAllocated;
+                if (n.set == WeaponSet::One) ++ascSet1;
+                else if (n.set == WeaponSet::Two) ++ascSet2;
+                else ++ascOrdinary;
                 continue;
             }
             ++s.mainAllocated;
@@ -316,9 +332,10 @@ struct CharReaderImpl {
             else if (n.set == WeaponSet::Two) ++s.set2Count;
             else ++ordinary;
         }
-        s.freePoints = (level - 1) + quest - (ordinary + std::max(s.set1Count, s.set2Count));
-        s.freeSet1 = wsp - s.set1Count;
-        s.freeSet2 = wsp - s.set2Count;
+        s.ascAllocated = ascOrdinary + std::max(ascSet1, ascSet2);
+        s.freePoints = (level - 1) + quest + fromPassives - (ordinary + std::max(s.set1Count, s.set2Count));
+        s.freeSet1 = s.weaponSetPoints - s.set1Count;
+        s.freeSet2 = s.weaponSetPoints - s.set2Count;
         s.freeAscPoints = s.ascPointsTotal - s.ascAllocated;
         if (s.freePoints < 0 || s.freeAscPoints < 0 || s.freeSet1 < 0 || s.freeSet2 < 0) {
             a.problem = CharProblem::BadScalars;
@@ -569,6 +586,7 @@ struct CharReaderImpl {
     static bool SameContent(const CharState& a, const CharState& b) {
         return a.problem == b.problem && a.valid == b.valid && a.allocated == b.allocated && a.attributes == b.attributes &&
                a.granted == b.granted && a.jewelSockets == b.jewelSockets && a.level == b.level && a.questPoints == b.questPoints &&
+               a.pointsFromPassives == b.pointsFromPassives &&
                a.weaponSetPoints == b.weaponSetPoints && a.ascPointsTotal == b.ascPointsTotal && a.mainAllocated == b.mainAllocated &&
                a.ascAllocated == b.ascAllocated && a.set1Count == b.set1Count && a.set2Count == b.set2Count &&
                a.freePoints == b.freePoints && a.freeSet1 == b.freeSet1 && a.freeSet2 == b.freeSet2 &&
