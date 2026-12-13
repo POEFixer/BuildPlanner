@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.0.5
+
+- Mobalytics build links are imported. In 1.0.4 every Mobalytics link was refused with "Mobalytics changed its format": the request the plugin sent was malformed.
+
 ## 1.0.4
 
 - Path of Exile 2 1.0: the 1.0 passive tree with the Duelist and the Shadow and their new ascendancies, and the 1.0 gems.
