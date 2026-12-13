@@ -17,7 +17,9 @@
 //               { "id": Node::stringId, "weapon_set": 1 | 2 (left out for ordinary points),
 //                 "additional_text": the author's note (left out when none) }; on an attribute node
 //                 the build picks an attribute for, additional_text also names it ("<red>{+5 to
-//                 Strength}", green Dexterity, blue Intelligence; after the note, on its own line)
+//                 Strength}", green Dexterity, blue Intelligence; after the note, on its own line); on a
+//                 variant-choice passive the build names a pick for, the option's name (plain text,
+//                 likewise after the note)
 //   skills      one entry per shown group (SkillMatch's rule for a group's main skill and supports,
 //               granted groups left out): { "id": gemId, "additional_text": "Level N, Q% Quality",
 //               "support_skills": [ gemId, ... ] }; gems without a gemId are left out

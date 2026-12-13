@@ -7,7 +7,9 @@
 //   { "version": 1, "builds": [ { "id", "name", "source", "importedAt", "className", "ascendName",
 //       "level", "activeSpec", "activeSkillSet", "activeItemSet", "selectedSpec", "selectedSkillSet",
 //       "selectedItemSet", "specs": [...], "skillSets": [...], "itemSets": [...], "items": [...] } ] }
-//   Keys inside the lists are the field names of Types.h. The file is untrusted (hand edits): loading
+//   Keys inside the lists are the field names of Types.h. A spec's "variants" (the picks on 1.0
+//   variant-choice passives, [{ "nodeId", "effectId" }]) is written only when it has any; a file
+//   without it (every file before 1.0) loads unchanged. The file is untrusted (hand edits): loading
 //   applies every cap of Types.h, drops values of the wrong type or out of range, repairs indices that
 //   point outside their list to -1, and gives a missing, malformed or duplicate id a new one. What was
 //   dropped is named in `warnings` (English, at most 20 lines).

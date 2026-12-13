@@ -7,9 +7,13 @@
 //     a slot found by the scan needs only the self-pointer pair and the vtable inside the module.
 //   - A slot found by a scan must hold a character with at least one allocated passive (a zeroed
 //     structure cannot pass); the configured / cached slots also accept an empty list (a new
-//     character, a full respec).
-//   - Attribute choices of nodes that are not allocated are ignored; any other entry that is not an
-//     attribute node with a known option refuses the whole read (BadList): a torn vector reads as such.
+//     character, a full respec). An empty list at a MOVED layout is taken only by ScanEmptyList (when
+//     the vector scan finds no list, whatever the configured place holds): the whole read at that shift
+//     plus its anchors (the class byte, the counters, every list empty), at exactly one shift, the
+//     configured slots only.
+//   - The store of variant choices (CharReader.h "VARIANTS"): every entry of a node the tree data or
+//     the game list knows is checked (its option must be one of the node's) BEFORE the "not allocated"
+//     skip, so a torn entry is refused whether its node is allocated or not.
 //   - The vectors and scalars move together: when the allocated vector is found elsewhere in the
 //     object (vector scan), every object field is read at the same shift.
 //   - The open-tree cross-check (node state bytes) runs when the tree is open and the list or the
@@ -21,6 +25,7 @@
 
 #include <algorithm>
 #include <cstring>
+#include <iterator>
 #include <map>
 #include <string_view>
 
@@ -52,15 +57,29 @@ constexpr PathClass kPathClasses[] = {
 
 bool IsAlnum(char c) { return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z'); }
 
-// The class name of a player entity path; "" when the path is not a known character. A path may
-// carry a suffix ("...IntFourb@2"), never another character's name ("IntFour" is not "IntFourb").
-std::string_view ClassOfPath(std::string_view path) {
-    for (const PathClass& p : kPathClasses)
+// The index of a player entity path in kPathClasses, which is the class's Characters.IntegerId (the
+// low 5 bits of Offsets::objClassByte); -1 when the path is not a known character. A path may carry a
+// suffix ("...IntFourb@2"), never another character's name ("IntFour" is not "IntFourb").
+int ClassIndexOfPath(std::string_view path) {
+    for (size_t i = 0; i < std::size(kPathClasses); ++i) {
+        const PathClass& p = kPathClasses[i];
         if (path.size() >= p.path.size() && path.compare(0, p.path.size(), p.path) == 0 &&
             (path.size() == p.path.size() || !IsAlnum(path[p.path.size()])))
-            return p.className;
-    return {};
+            return static_cast<int>(i);
+    }
+    return -1;
 }
+
+// The class name of a player entity path; "" when the path is not a known character.
+std::string_view ClassOfPath(std::string_view path) {
+    const int i = ClassIndexOfPath(path);
+    return i >= 0 ? kPathClasses[static_cast<size_t>(i)].className : std::string_view();
+}
+
+constexpr int kClassCount = static_cast<int>(std::size(kPathClasses));   // Characters.IntegerId 0..11
+constexpr int kMaxAscendancySlot = 6;    // the class byte's high 3 bits (the game clamps 7 to 6)
+constexpr uint32_t kCounterCount = 5;    // Offsets::objCounters
+constexpr uint32_t kQuestCounter = 2;    // its quest-reward passives counter
 
 template <class T>
 T At(const std::vector<uint8_t>& block, uint32_t off) {
@@ -95,7 +114,7 @@ Vec VecAt(const std::vector<uint8_t>& block, uint32_t off, uint32_t elem, size_t
 struct Attempt {
     CharProblem problem = CharProblem::NoPlayerData;
     CharState state;
-    bool objectOk = false;   // the object validated (self pointers, vtable): a vector scan may help
+    bool objectOk = false;         // the object validated (self pointers, vtable): a vector scan may help
 };
 
 } // namespace
@@ -117,12 +136,15 @@ struct CharReaderImpl {
             if (f[0] < 0) return 0;
             end = std::max(end, f[0] + f[1]);
         }
-        // The optional "from passives" scalars: offset 0 = not read.
-        for (const uint32_t f : {o.objPointsFromPassives, o.objWeaponSetPointsFromPassives, o.objAscPointsFromPassives}) {
-            if (f == 0) continue;
-            const int64_t at = static_cast<int64_t>(f) + shift;
-            if (at < 8) return 0;   // a shift may not put a scalar on the vtable
-            end = std::max(end, at + 4);
+        // The optional fields: offset 0 = not read.
+        const uint32_t optional[][2] = {{o.objPointsFromPassives, 4},    {o.objWeaponSetPointsFromPassives, 4},
+                                        {o.objAscPointsFromPassives, 4}, {o.objClassByte, 1},
+                                        {o.objExpansion, 24},            {o.objCounters, 4 * kCounterCount}};
+        for (const auto& f : optional) {
+            if (f[0] == 0) continue;
+            const int64_t at = static_cast<int64_t>(f[0]) + shift;
+            if (at < 8) return 0;   // a shift may not put a field on the vtable
+            end = std::max(end, at + f[1]);
         }
         return end <= kMaxObjectBlock ? static_cast<uint32_t>(end) : 0;
     }
@@ -139,35 +161,128 @@ struct CharReaderImpl {
     }
 
     // Validates and decodes the allocated list at `off` of the object block. `strict`: at least one entry.
+    // Quest-reward passives of the game list go to `quest` (sorted), to `out` only when the tree data has
+    // a node for one, and are left out of the known-id share.
     static CharProblem ReadAllocated(CharReader& r, const std::vector<uint8_t>& block, uint32_t off, bool strict,
-                                     std::vector<AllocatedNode>& out, int& unknown) {
+                                     std::vector<AllocatedNode>& out, int& unknown, std::vector<uint16_t>& quest) {
         out.clear();
+        quest.clear();
         unknown = 0;
         const Vec v = VecAt(block, off, 4, kMaxListEntries);
         if (v.count < 0 || (strict && v.count == 0)) return CharProblem::BadList;
         if (v.count == 0) return CharProblem::None;
         std::vector<uint32_t> raw(static_cast<size_t>(v.count));
         if (!r.m_game.Read(v.begin, raw.data(), raw.size() * 4)) return CharProblem::ReadFailed;
+        const PassiveTree& tree = *r.m_tree;
         int known = 0;
         for (size_t i = 0; i < raw.size(); ++i) {
             const uint16_t id = static_cast<uint16_t>(raw[i] & 0xFFFFu);
             const uint32_t set = (raw[i] >> 16) & 0xFFu;
             if (i > 0 && id <= static_cast<uint16_t>(raw[i - 1] & 0xFFFFu)) return CharProblem::BadList;
-            if (set > 2) return CharProblem::BadList;
-            if (r.m_tree->IndexOf(id) != kNoIndex) ++known;
-            else ++unknown;
-            out.push_back({r.m_tree->BaseId(id), static_cast<WeaponSet>(set)});
+            if (set > 3) return CharProblem::BadList;   // 0 ordinary points, 1..3 Weapon Set I..III
+            const bool inTree = tree.IndexOf(id) != kNoIndex;
+            if (tree.game.IsQuest(id)) {
+                // Listed whether or not the tree data has a node for it (a later tree may); only a tree
+                // node goes to `out` too, for drawing and planning. Out of the known-id share either way.
+                if (set != 0) return CharProblem::BadList;   // the game never takes one with weapon set points
+                quest.push_back(id);
+                if (!inTree) continue;
+            } else if (inTree) {
+                ++known;
+            } else {
+                ++unknown;
+            }
+            out.push_back({tree.BaseId(id), static_cast<WeaponSet>(set)});
         }
-        if (static_cast<size_t>(known) * 10 < raw.size() * 9) return CharProblem::UnknownIds;
+        if (static_cast<size_t>(known) * 10 < (raw.size() - quest.size()) * 9) return CharProblem::UnknownIds;
+        if (strict && known == 0) return CharProblem::BadList;   // a scan's evidence: at least one tree passive
         std::stable_sort(out.begin(), out.end(), [](const AllocatedNode& a, const AllocatedNode& b) { return a.id < b.id; });
         out.erase(std::unique(out.begin(), out.end(), [](const AllocatedNode& a, const AllocatedNode& b) { return a.id == b.id; }),
                   out.end());
         return CharProblem::None;
     }
 
+    // The store of variant choices at `off` (CharReader.h "VARIANTS"); s.allocated and s.questPassives
+    // must be read already. Fills s.attributes, s.variants and the counters.
+    static CharProblem ReadVariants(CharReader& r, const std::vector<uint8_t>& block, uint32_t off, CharState& s) {
+        const PassiveTree& tree = *r.m_tree;
+        const Vec v = VecAt(block, off, 4, kMaxListEntries);
+        if (v.count < 0) return CharProblem::BadList;
+        if (v.count == 0) return CharProblem::None;
+        std::vector<uint32_t> raw(static_cast<size_t>(v.count));
+        if (!r.m_game.Read(v.begin, raw.data(), raw.size() * 4)) return CharProblem::ReadFailed;
+        s.variantEntries = static_cast<int>(raw.size());
+        const auto allocated = [&](uint16_t id) {
+            return std::binary_search(s.allocated.begin(), s.allocated.end(), AllocatedNode{id, WeaponSet::None},
+                                      [](const AllocatedNode& x, const AllocatedNode& y) { return x.id < y.id; });
+        };
+        for (size_t i = 0; i < raw.size(); ++i) {
+            const uint16_t rawNode = static_cast<uint16_t>(raw[i] & 0xFFFFu);
+            const uint16_t option = static_cast<uint16_t>(raw[i] >> 16);
+            // The game keeps the store sorted by node, one entry per node: anything else is a torn read.
+            if (i > 0 && rawNode <= static_cast<uint16_t>(raw[i - 1] & 0xFFFFu)) return CharProblem::BadList;
+            const uint16_t nodeId = tree.BaseId(rawNode);
+            const Node* node = tree.Find(nodeId);
+            // The game list is asked also for a node the tree knows: a later tree may list a quest-reward
+            // passive without its options.
+            const QuestPassive* quest = tree.game.Quest(rawNode);
+            if (node == nullptr && quest == nullptr) {
+                ++s.variantsUnknown;
+                continue;
+            }
+            Attr attr = Attr::None;
+            if (node && node->Is(kNodeAttribute)) {
+                attr = tree.AttrOfOption(option);
+                if (attr == Attr::None && tree.game.AttributeAlternate(option) == nullptr) return CharProblem::BadList;
+            } else if (node && node->Is(kNodeVariantChoice)) {
+                if (node->ChoiceById(option) == nullptr) return CharProblem::BadList;
+            } else if (quest == nullptr || quest->OptionById(option) == nullptr) {
+                return CharProblem::BadList;   // a known node without options, or an option it does not have
+            }
+            const bool taken = node ? allocated(nodeId) : std::binary_search(s.questPassives.begin(), s.questPassives.end(), rawNode);
+            if (!taken) {
+                ++s.variantsStale;
+                continue;
+            }
+            if (attr != Attr::None) s.attributes.push_back({nodeId, attr});
+            else s.variants.push_back({nodeId, option});
+        }
+        std::stable_sort(s.attributes.begin(), s.attributes.end(), [](const ChosenAttr& x, const ChosenAttr& y) { return x.node < y.node; });
+        s.attributes.erase(std::unique(s.attributes.begin(), s.attributes.end(),
+                                       [](const ChosenAttr& x, const ChosenAttr& y) { return x.node == y.node; }),
+                           s.attributes.end());
+        std::stable_sort(s.variants.begin(), s.variants.end(), [](const ChosenVariant& x, const ChosenVariant& y) { return x.node < y.node; });
+        s.variants.erase(std::unique(s.variants.begin(), s.variants.end(),
+                                     [](const ChosenVariant& x, const ChosenVariant& y) { return x.node == y.node; }),
+                         s.variants.end());
+        return CharProblem::None;
+    }
+
+    // The anchors of a character with no passive at `shift` (docs/OFFSETS.md 4.2 "A character with no
+    // passive"), on top of a whole read that passed: every list of the object empty, the values only
+    // passives change exactly 0, the class byte the host player's class. Needs objClassByte and
+    // objCounters (the empty-list scan does not run without them).
+    static bool EmptyListAnchors(const CharReader& r, const std::vector<uint8_t>& block, int32_t shift, const CharState& s,
+                                 const PlayerInfo& player) {
+        const Offsets& o = r.m_off;
+        if (o.objClassByte == 0 || o.objCounters == 0) return false;
+        const auto off = [shift](uint32_t field) { return static_cast<uint32_t>(static_cast<int64_t>(field) + shift); };
+        if (!s.allocated.empty() || !s.questPassives.empty() || s.variantEntries != 0) return false;
+        if (o.objExpansion != 0 && VecAt(block, off(o.objExpansion), 2, kMaxListEntries).count != 0) return false;
+        for (const uint32_t f : {o.objPointsFromPassives, o.objWeaponSetPointsFromPassives, o.objAscPointsFromPassives})
+            if (f != 0 && At<int32_t>(block, off(f)) != 0) return false;
+        for (uint32_t k = 0; k < kCounterCount; ++k)
+            if (At<int32_t>(block, off(o.objCounters) + 4 * k) != 0) return false;
+        const uint8_t cls = At<uint8_t>(block, off(o.objClassByte));
+        if ((cls >> 5) > kMaxAscendancySlot) return false;
+        const int want = player.valid ? ClassIndexOfPath(player.path) : -1;
+        return want >= 0 ? (cls & 0x1F) == want : (cls & 0x1F) < kClassCount;
+    }
+
     // Everything at given PSD / object slots. `configuredObject`: the alias must agree too.
+    // `emptyAnchors`: the read must also pass EmptyListAnchors (the empty-list scan's candidates).
     static Attempt ReadAt(CharReader& r, uint64_t root, uint32_t psdSlot, uint32_t objSlot, int32_t shift, bool strict,
-                          bool configuredObject) {
+                          bool configuredObject, bool emptyAnchors = false) {
         Attempt a;
         IGame& g = r.m_game;
         const Offsets& o = r.m_off;
@@ -205,39 +320,17 @@ struct CharReaderImpl {
         const auto off = [shift](uint32_t field) { return static_cast<uint32_t>(static_cast<int64_t>(field) + shift); };
 
         int unknown = 0;
-        a.problem = ReadAllocated(r, block, off(o.objAllocated), strict, s.allocated, unknown);
+        a.problem = ReadAllocated(r, block, off(o.objAllocated), strict, s.allocated, unknown, s.questPassives);
         s.unknownIds = unknown;
         if (a.problem != CharProblem::None) return a;
+        s.fieldShift = shift;
+        // Read for the Diagnostics card only: they refuse nothing here (EmptyListAnchors uses them).
+        if (o.objClassByte != 0) s.classByte = At<uint8_t>(block, off(o.objClassByte));
+        if (o.objCounters != 0) s.questCounter = At<int32_t>(block, off(o.objCounters) + 4 * kQuestCounter);
 
-        // Attribute choices.
-        const Vec av = VecAt(block, off(o.objAttributes), 4, kMaxListEntries);
-        if (av.count < 0) {
-            a.problem = CharProblem::BadList;
-            return a;
-        }
-        if (av.count > 0) {
-            std::vector<uint32_t> raw(static_cast<size_t>(av.count));
-            if (!g.Read(av.begin, raw.data(), raw.size() * 4)) {
-                a.problem = CharProblem::ReadFailed;
-                return a;
-            }
-            for (const uint32_t e : raw) {
-                const uint16_t nodeId = tree.BaseId(static_cast<uint16_t>(e & 0xFFFFu));
-                const Node* node = tree.Find(nodeId);
-                const Attr attr = tree.AttrOfOption(static_cast<uint16_t>(e >> 16));
-                if (node == nullptr || !node->Is(kNodeAttribute) || attr == Attr::None) {
-                    a.problem = CharProblem::BadList;
-                    return a;
-                }
-                const bool allocated = std::binary_search(s.allocated.begin(), s.allocated.end(), AllocatedNode{nodeId, WeaponSet::None},
-                                                          [](const AllocatedNode& x, const AllocatedNode& y) { return x.id < y.id; });
-                if (allocated) s.attributes.push_back({nodeId, attr});
-            }
-            std::stable_sort(s.attributes.begin(), s.attributes.end(), [](const ChosenAttr& x, const ChosenAttr& y) { return x.node < y.node; });
-            s.attributes.erase(std::unique(s.attributes.begin(), s.attributes.end(),
-                                           [](const ChosenAttr& x, const ChosenAttr& y) { return x.node == y.node; }),
-                               s.attributes.end());
-        }
+        // The store of variant choices (CharReader.h "VARIANTS").
+        a.problem = ReadVariants(r, block, off(o.objAttributes), s);
+        if (a.problem != CharProblem::None) return a;
 
         // Nodes granted by items.
         const Vec gv = VecAt(block, off(o.objGranted), 2, kMaxListEntries);
@@ -252,9 +345,12 @@ struct CharReaderImpl {
                 return a;
             }
             for (const uint16_t id : raw) {
-                if (tree.IndexOf(id) == kNoIndex) {   // item-granted passives are tree passives: a torn vector
-                    a.problem = CharProblem::BadList;
-                    return a;
+                if (tree.IndexOf(id) == kNoIndex) {
+                    // The server's list: an id the tree data lacks (data behind the game) is skipped and
+                    // counted, never a reason to refuse the character. The game keeps taken quest-reward
+                    // passives in the allocated list, never here; one here is counted apart.
+                    ++(tree.game.IsQuest(id) ? s.questGranted : s.grantedUnknown);
+                    continue;
                 }
                 s.granted.push_back(tree.BaseId(id));
             }
@@ -290,6 +386,17 @@ struct CharReaderImpl {
             }
         }
 
+        // The expansion list (optional): ids the game computes itself, so only its shape is checked
+        // (CharReader.h "EXPANSION"); its header is part of the block, its entries are never read.
+        if (o.objExpansion != 0) {
+            const Vec ev = VecAt(block, off(o.objExpansion), 2, kMaxListEntries);
+            if (ev.count < 0) {
+                a.problem = CharProblem::BadList;
+                return a;
+            }
+            s.expansionCount = static_cast<int>(ev.count);
+        }
+
         // Scalars. The totals are the game's own (CharReader.h "TOTALS"); an optional field at offset 0
         // is not read and counts 0.
         const auto optional = [&](uint32_t field) { return field == 0 ? 0 : At<int32_t>(block, off(field)); };
@@ -312,32 +419,39 @@ struct CharReaderImpl {
         s.weaponSetPoints = wsp + wspFromPassives;
         s.ascPointsTotal = ascA + ascFromPassives;
 
-        // Points: only nodes that cost one (Node::CostsPoint). Ascendancy nodes taken with weapon set
-        // points cost the larger set's count, like the main tree's (the game's count since 1.0).
-        int ordinary = 0, ascOrdinary = 0, ascSet1 = 0, ascSet2 = 0;
+        // Points: only nodes that cost one (Node::CostsPoint). Nodes taken with weapon set points cost
+        // the largest set's count (sets I..III: the game's per-set count covers 1..3); ascendancy nodes
+        // taken with them likewise, apart from the main tree's (the game's count since 1.0).
+        int ordinary = 0, ascOrdinary = 0, ascSet[3] = {0, 0, 0}, mainSet[3] = {0, 0, 0};
         std::map<std::string, int> ascNames;
         for (const AllocatedNode& n : s.allocated) {
             const Node* node = tree.Find(n.id);
             if (node == nullptr) continue;
             if (node->IsAscendancy()) ++ascNames[node->ascendancy];
-            if (!node->CostsPoint()) continue;
+            // A quest-reward passive a later tree lists costs nothing in the game, whatever the data says
+            // (PassiveTree::AttachGame marks it free; a tree given its list another way is counted the same).
+            if (!node->CostsPoint() || tree.game.IsQuest(n.id)) continue;
+            const int set = static_cast<int>(n.set);   // 0..3: ReadAllocated refuses anything else
             if (node->IsAscendancy()) {
-                if (n.set == WeaponSet::One) ++ascSet1;
-                else if (n.set == WeaponSet::Two) ++ascSet2;
+                if (set >= 1 && set <= 3) ++ascSet[set - 1];
                 else ++ascOrdinary;
                 continue;
             }
             ++s.mainAllocated;
-            if (n.set == WeaponSet::One) ++s.set1Count;
-            else if (n.set == WeaponSet::Two) ++s.set2Count;
+            if (set >= 1 && set <= 3) ++mainSet[set - 1];
             else ++ordinary;
         }
-        s.ascAllocated = ascOrdinary + std::max(ascSet1, ascSet2);
-        s.freePoints = (level - 1) + quest + fromPassives - (ordinary + std::max(s.set1Count, s.set2Count));
+        s.set1Count = mainSet[0];
+        s.set2Count = mainSet[1];
+        s.set3Count = mainSet[2];
+        s.ascAllocated = ascOrdinary + std::max({ascSet[0], ascSet[1], ascSet[2]});
+        s.freePoints = (level - 1) + quest + fromPassives -
+                       (ordinary + std::max({s.set1Count, s.set2Count, s.set3Count}) + s.expansionCount);
         s.freeSet1 = s.weaponSetPoints - s.set1Count;
         s.freeSet2 = s.weaponSetPoints - s.set2Count;
+        s.freeSet3 = s.weaponSetPoints - s.set3Count;
         s.freeAscPoints = s.ascPointsTotal - s.ascAllocated;
-        if (s.freePoints < 0 || s.freeAscPoints < 0 || s.freeSet1 < 0 || s.freeSet2 < 0) {
+        if (s.freePoints < 0 || s.freeAscPoints < 0 || s.freeSet1 < 0 || s.freeSet2 < 0 || s.freeSet3 < 0) {
             a.problem = CharProblem::BadScalars;
             return a;
         }
@@ -370,6 +484,10 @@ struct CharReaderImpl {
         }
         if (player.level != level) {
             a.problem = CharProblem::LevelMismatch;
+            return a;
+        }
+        if (emptyAnchors && !EmptyListAnchors(r, block, shift, s, player)) {
+            a.problem = CharProblem::BadScalars;
             return a;
         }
         s.problem = CharProblem::None;
@@ -502,14 +620,49 @@ struct CharReaderImpl {
         });
         for (const uint32_t off : offs) {
             std::vector<AllocatedNode> list;
+            std::vector<uint16_t> quest;
             int unknown = 0;
-            if (ReadAllocated(r, block, off, true, list, unknown) != CharProblem::None) continue;
+            if (ReadAllocated(r, block, off, true, list, unknown, quest) != CharProblem::None) continue;
             const int64_t attrOff = static_cast<int64_t>(off) + attrDelta;
             if (attrOff < 0 || VecAt(block, static_cast<uint32_t>(attrOff), 4, kMaxListEntries).count < 0) continue;
             shift = static_cast<int32_t>(static_cast<int64_t>(off) - o.objAllocated);
             return true;
         }
         return false;
+    }
+
+    // A character with no passive whose block moved (docs/OFFSETS.md 4.2 "A character with no passive"):
+    // the object at the configured slots validated, its read failed and the vector scan found no list.
+    // What the configured place then holds says nothing: a move can put any member there (a move of 16
+    // bytes puts the class byte into the list header; a list a respec emptied keeps its buffer, so its
+    // moved header is no vector at the old place). The candidates are ScanVector's shifts; one is taken
+    // only when the whole read passes at it WITH EmptyListAnchors, and no other candidate passes too.
+    // Without objClassByte and objCounters nothing is tried: an empty list alone anchors nothing.
+    static bool ScanEmptyList(CharReader& r, uint64_t root, uint32_t psdSlot, uint32_t objSlot, const Attempt& atZero,
+                              int32_t& shift, Attempt& out) {
+        const Offsets& o = r.m_off;
+        if (o.objClassByte == 0 || o.objCounters == 0 || o.vecScanTo <= o.vecScanFrom) return false;
+        if (!atZero.objectOk || atZero.problem == CharProblem::None) return false;
+        const uint32_t from = o.vecScanFrom & ~7u;
+        const uint32_t to = std::min(o.vecScanTo, from + kMaxScanBytes);
+        // A candidate whose level is not the host's would fail the whole read anyway: one 4-byte read
+        // each sorts those out before it (the host is asked once).
+        const PlayerInfo player = r.m_game.Player();
+        const uint64_t obj = atZero.state.object;
+        if (!player.valid || !PlausibleObject(obj)) return false;
+        int passed = 0;
+        for (uint32_t off = from; off + 8 <= to; off += 8) {
+            const int32_t s = static_cast<int32_t>(static_cast<int64_t>(off) - o.objAllocated);
+            const int64_t levelAt = static_cast<int64_t>(o.objLevel) + s;
+            int32_t level = 0;
+            if (s == 0 || levelAt < 8 || !r.m_game.Get(obj + static_cast<uint64_t>(levelAt), level) || level != player.level) continue;
+            Attempt c = ReadAt(r, root, psdSlot, objSlot, s, false, true, true);
+            if (c.problem != CharProblem::None) continue;
+            if (++passed > 1) return false;   // two layouts fit: nothing is known
+            shift = s;
+            out = std::move(c);
+        }
+        return passed == 1;
     }
 
     // Everything the scans may find, best first; returns the successful attempt (or the first failure).
@@ -542,10 +695,21 @@ struct CharReaderImpl {
                 }
                 if (!b.objectOk) continue;
                 int32_t shift = 0;
-                if (!ScanVector(r, b.state.object, shift) || shift == 0) continue;
-                Attempt c = ReadAt(r, root, psdSlot, objSlot, shift, true, !objScanned);
-                if (c.problem == CharProblem::None) {
-                    Adopt(r, psdSlot, objSlot, shift, c, psdScanned, true);
+                if (ScanVector(r, b.state.object, shift)) {
+                    if (shift == 0) continue;
+                    Attempt c = ReadAt(r, root, psdSlot, objSlot, shift, true, !objScanned);
+                    if (c.problem == CharProblem::None) {
+                        Adopt(r, psdSlot, objSlot, shift, c, psdScanned, true);
+                        best = std::move(c);
+                        return true;
+                    }
+                    continue;
+                }
+                // No list anywhere: a character with no passive, whose block may have moved too.
+                if (psdScanned || objScanned) continue;
+                Attempt c;
+                if (ScanEmptyList(r, root, psdSlot, objSlot, b, shift, c)) {
+                    Adopt(r, psdSlot, objSlot, shift, c, false, true);
                     best = std::move(c);
                     return true;
                 }
@@ -577,7 +741,7 @@ struct CharReaderImpl {
             const auto it = std::lower_bound(list.begin(), list.end(), AllocatedNode{n.id, WeaponSet::None},
                                              [](const AllocatedNode& x, const AllocatedNode& y) { return x.id < y.id; });
             const bool inList = it != list.end() && it->id == n.id;
-            const bool inUi = state <= 2;
+            const bool inUi = state <= 3;   // the allocation's set byte (0 ordinary, 1..3 Weapon Set I..III); 4 not allocated
             if (inList != inUi || (inList && static_cast<uint8_t>(it->set) != state)) ++differs;
         }
         return differs;
@@ -585,18 +749,25 @@ struct CharReaderImpl {
 
     static bool SameContent(const CharState& a, const CharState& b) {
         return a.problem == b.problem && a.valid == b.valid && a.allocated == b.allocated && a.attributes == b.attributes &&
+               a.variants == b.variants && a.questPassives == b.questPassives &&
                a.granted == b.granted && a.jewelSockets == b.jewelSockets && a.level == b.level && a.questPoints == b.questPoints &&
                a.pointsFromPassives == b.pointsFromPassives &&
                a.weaponSetPoints == b.weaponSetPoints && a.ascPointsTotal == b.ascPointsTotal && a.mainAllocated == b.mainAllocated &&
                a.ascAllocated == b.ascAllocated && a.set1Count == b.set1Count && a.set2Count == b.set2Count &&
-               a.freePoints == b.freePoints && a.freeSet1 == b.freeSet1 && a.freeSet2 == b.freeSet2 &&
+               a.set3Count == b.set3Count && a.expansionCount == b.expansionCount && a.freePoints == b.freePoints &&
+               a.freeSet1 == b.freeSet1 &&
+               a.freeSet2 == b.freeSet2 && a.freeSet3 == b.freeSet3 &&
                a.freeAscPoints == b.freeAscPoints && a.classId == b.classId && a.className == b.className &&
                a.ascendancyId == b.ascendancyId && a.ascendancy == b.ascendancy;
     }
 
     static bool SameDiagnostics(const CharState& a, const CharState& b) {
         return a.psd == b.psd && a.object == b.object && a.psdViaScan == b.psdViaScan && a.objectViaScan == b.objectViaScan &&
-               a.uiChecked == b.uiChecked && a.uiDiffers == b.uiDiffers && a.unknownIds == b.unknownIds;
+               a.uiChecked == b.uiChecked && a.uiDiffers == b.uiDiffers && a.unknownIds == b.unknownIds &&
+               a.variantEntries == b.variantEntries && a.variantsUnknown == b.variantsUnknown && a.variantsStale == b.variantsStale &&
+               a.questGranted == b.questGranted && a.grantedUnknown == b.grantedUnknown && a.questCounter == b.questCounter &&
+               a.classByte == b.classByte &&
+               a.fieldShift == b.fieldShift;
     }
 
     static std::shared_ptr<const CharState> Publish(CharReader& r, CharState s) {
@@ -621,6 +792,14 @@ struct CharReaderImpl {
             s.unknownIds = diag->unknownIds;
             s.uiChecked = diag->uiChecked;
             s.uiDiffers = diag->uiDiffers;
+            s.variantEntries = diag->variantEntries;
+            s.variantsUnknown = diag->variantsUnknown;
+            s.variantsStale = diag->variantsStale;
+            s.questGranted = diag->questGranted;
+            s.grantedUnknown = diag->grantedUnknown;
+            s.questCounter = diag->questCounter;
+            s.classByte = diag->classByte;
+            s.fieldShift = diag->fieldShift;
         }
         s.problem = p;
         s.valid = false;

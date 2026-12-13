@@ -11,7 +11,9 @@
 //    variant id and its base id are one passive.
 //  - "+5 to any Attribute" nodes for which the build picks an attribute get that choice as
 //    additional_text ("<red>{+5 to Strength}", green Dexterity, blue Intelligence), after the author's
-//    note when there is one: the game's planner shows nothing else that tells the choice.
+//    note when there is one: the game's planner shows nothing else that tells the choice. A
+//    variant-choice passive (kNodeVariantChoice) the build names a pick for gets the option's name
+//    there the same way (plain text; BuildSpec::variants, only an option of that node).
 //  - Item text as PoB's ItemAdditionalText: a bold rarity-coloured header (rare / unique: name, then
 //    base on its own line), an empty line, then enchant, rune, implicit and explicit lines, each in
 //    PoB's colour for its kind (<rgb(R, G, B)>{...}). Braces are removed from every text we write,
@@ -142,6 +144,13 @@ ojson Passives(const BuildSpec& spec, const PassiveTree& tree) {
             const std::string hint = AttrHint(a);
             if (!hint.empty()) text = text.empty() ? hint : text + "\n" + hint;
         }
+        if (node.Is(kNodeVariantChoice))
+            for (const SpecVariant& v : spec.variants)
+                if (tree.IndexOf(v.nodeId) == i) {
+                    if (const VariantChoice* c = node.ChoiceById(v.effectId); c && !c->name.empty())
+                        text = text.empty() ? NoBraces(c->name) : text + "\n" + NoBraces(c->name);
+                    break;
+                }
         if (!text.empty()) e["additional_text"] = text;
         out.push_back(std::move(e));
     }

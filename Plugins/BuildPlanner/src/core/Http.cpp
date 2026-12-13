@@ -1,9 +1,11 @@
-// BuildPlanner - one HTTPS GET (WinHTTP): POE1Fixer PassiveTreePlanner's Http.cpp,
-// ported as is, plus the host allow-list.
-// Http.cpp - see Http.h. WinHTTP in asynchronous mode, one GET per call; every handle is closed by
-// RAII. Redirects are followed by hand (WinHTTP's own redirect policy is NEVER) so each hop is checked
-// against the https:443 rule again. No cookies, no automatic Windows logon, no request body, no
-// header beyond WinHTTP's defaults and a generic User-Agent.
+// BuildPlanner - one HTTPS request (WinHTTP): POE1Fixer PassiveTreePlanner's Http.cpp,
+// ported as is, plus the host allow-list and the POST.
+// Http.cpp - see Http.h. WinHTTP in asynchronous mode, one request per call; every handle is closed by
+// RAII. A GET's redirects are followed by hand (WinHTTP's own redirect policy is NEVER) so each hop is
+// checked against the https:443 rule and the allow-list again; a POST follows none. No cookies, no
+// automatic Windows logon; headers: WinHTTP's own (Host, Connection, Content-Length), Accept-Encoding
+// from the decompression option, a generic User-Agent and a POST's Content-Type. The decisions on an
+// answer (status, redirect target, size) are the pure functions of Http.h, which the tests pin.
 //
 // Why asynchronous: a synchronous WinHTTP call blocks for up to a whole timeout (DNS, TCP connect, the
 // TLS handshake, the wait for the response or for body data), and nothing reliable ends it early.
@@ -17,8 +19,9 @@
 // thread calls WinHTTP with each handle and closes it, exactly once, and never uses it afterwards.
 // The status callback (on WinHTTP's threads) only stores a completion in a refcounted Completion and
 // signals; ReadData writes into the Completion's own buffer, so a cancelled read can never write into
-// memory HttpGet has released. Closing the request waits (bounded) for its HANDLE_CLOSING callback, so
-// normally no callback for it is still running when HttpGet returns.
+// memory HttpSend has released. A POST's body and its header live in the Completion too, so WinHTTP may
+// read them until it lets the request go, whenever that is. Closing the request waits (bounded) for its
+// HANDLE_CLOSING callback, so normally no callback for it is still running when HttpSend returns.
 #include "Http.h"
 
 #ifndef NOMINMAX
@@ -78,6 +81,8 @@ struct Completion {
     DWORD error = 0;           // REQUEST_ERROR's error
     DWORD bytes = 0;           // DATA_AVAILABLE's count, READ_COMPLETE's length
     std::unique_ptr<unsigned char[]> buf;   // WinHttpReadData's target: lives as long as WinHTTP may write it
+    std::string sendBody;      // a POST's body: WinHttpSendRequest's optional data, kept as long as WinHTTP may read it
+    std::wstring sendHeaders;  // a POST's "Content-Type: ...\r\n", likewise
 
     ~Completion() {
         if (done) CloseHandle(done);
@@ -118,7 +123,7 @@ void CALLBACK OnStatus(HINTERNET, DWORD_PTR context, DWORD status, LPVOID info, 
     SetEvent(c->done);
 }
 
-// One request handle in asynchronous mode. Only HttpGet's thread calls WinHTTP with it and closes it.
+// One request handle in asynchronous mode. Only HttpSend's thread calls WinHTTP with it and closes it.
 class AsyncRequest {
 public:
     AsyncRequest() = default;
@@ -126,9 +131,10 @@ public:
     AsyncRequest(const AsyncRequest&) = delete;
     AsyncRequest& operator=(const AsyncRequest&) = delete;
 
-    // Opens a GET for `object` and registers the status callback. 0, or the error.
-    DWORD Open(HINTERNET connect, const wchar_t* object) {
-        h_ = WinHttpOpenRequest(connect, L"GET", object, nullptr, WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES, WINHTTP_FLAG_SECURE);
+    // Opens a request with `verb` (L"GET" / L"POST") for `object` and registers the status callback.
+    // 0, or the error.
+    DWORD Open(HINTERNET connect, const wchar_t* verb, const wchar_t* object) {
+        h_ = WinHttpOpenRequest(connect, verb, object, nullptr, WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES, WINHTTP_FLAG_SECURE);
         if (!h_) return LastError();
         c_ = new (std::nothrow) Completion;
         if (!c_) return ERROR_NOT_ENOUGH_MEMORY;
@@ -149,6 +155,20 @@ public:
     HINTERNET get() const { return h_; }
     unsigned char* buffer() const { return c_->buf.get(); }
     DWORD bytes() const { return c_->bytes; }
+
+    // Starts sending: a GET without data; a POST with its Content-Type header and its body, both copied
+    // into the Completion first. The start call's result (FALSE = it failed at once), as for Finish.
+    BOOL Send(const std::wstring& headers, std::string_view body) {
+        if (!c_) return FALSE;
+        if (headers.empty() && body.empty())
+            return WinHttpSendRequest(h_, WINHTTP_NO_ADDITIONAL_HEADERS, 0, WINHTTP_NO_REQUEST_DATA, 0, 0, 0);
+        c_->sendHeaders = headers;
+        c_->sendBody.assign(body.data(), body.size());
+        const DWORD length = static_cast<DWORD>(c_->sendBody.size());   // <= kMaxRequestBodyBytes
+        return WinHttpSendRequest(h_, c_->sendHeaders.empty() ? WINHTTP_NO_ADDITIONAL_HEADERS : c_->sendHeaders.c_str(),
+                                  c_->sendHeaders.empty() ? 0 : static_cast<DWORD>(-1L),
+                                  length ? c_->sendBody.data() : WINHTTP_NO_REQUEST_DATA, length, length, 0);
+    }
 
     // Finishes an operation just started: `started` is the start call's result (FALSE = it failed at
     // once, GetLastError has why). Waits for the completion `expected`, polling `cancel`. 0, or the
@@ -358,10 +378,101 @@ std::string NarrowAscii(const std::wstring& s) {
     return out;
 }
 
+// The target of a redirect hop: "" (and `out` filled) when it may be followed, else why not.
+std::string HopRefused(const std::wstring& url, Target& out, std::span<const std::string_view> allowedHosts) {
+    std::string err;
+    if (!CrackHttps(url, out, err)) return "a redirect was refused: " + err;
+    if (!HostAllowed(out.host, allowedHosts)) return "a redirect was refused: the host " + NarrowAscii(out.host) + " is not allowed";
+    return {};
+}
+
+std::string NarrowUtf8(const std::wstring& w) {
+    if (w.empty() || w.size() > static_cast<size_t>(INT_MAX)) return {};
+    const int n = WideCharToMultiByte(CP_UTF8, 0, w.data(), static_cast<int>(w.size()), nullptr, 0, nullptr, nullptr);
+    if (n <= 0) return {};
+    std::string s(static_cast<size_t>(n), '\0');
+    if (WideCharToMultiByte(CP_UTF8, 0, w.data(), static_cast<int>(w.size()), s.data(), n, nullptr, nullptr) != n) return {};
+    return s;
+}
+
+// The request rules of Http.h before anything else: "" when the request may be sent, else why not.
+std::string RequestRuleBroken(const HttpRequest& req) {
+    if (req.method == "GET") {
+        if (!req.body.empty() || !req.contentType.empty()) return "a GET request carries no body and no content type";
+        return {};
+    }
+    if (req.method != "POST") return "the request method must be GET or POST";
+    if (req.contentType.empty() || req.contentType.size() > kMaxContentTypeChars) return "a POST request needs a content type";
+    for (const char c : req.contentType)
+        if (c < 0x20 || c > 0x7E) return "the content type holds a character that is not printable ASCII";
+    if (req.body.size() > kMaxRequestBodyBytes) return "the request body is larger than " + std::to_string(kMaxRequestBodyBytes) + " bytes";
+    return {};
+}
+
 } // namespace
+
+HttpStep HttpStepForStatus(int status, bool post, int hop) {
+    HttpStep s;
+    if (status == 200) {
+        s.next = HttpNext::ReadBody;
+        return s;
+    }
+    if (status == 301 || status == 302 || status == 303 || status == 307 || status == 308) {
+        // A POST is never sent again elsewhere: the caller sees the redirect as a failure.
+        if (post) s.error = "the server redirected the POST request (HTTP status " + std::to_string(status) + "): not followed";
+        else if (hop >= kMaxRedirects) s.error = "too many redirects";
+        else s.next = HttpNext::FollowRedirect;
+        return s;
+    }
+    s.error = "HTTP status " + std::to_string(status);
+    return s;
+}
+
+std::string HttpRedirectRefused(const std::string& url, std::span<const std::string_view> allowedHosts) {
+    try {
+        if (url.size() > kMaxUrlChars) return "a redirect was refused: the URL is too long";
+        const std::wstring w = StripFragment(Widen(url));
+        if (w.empty()) return "a redirect was refused: the URL is empty or not valid UTF-8";
+        Target target;
+        return HopRefused(w, target, allowedHosts);
+    } catch (...) {
+        return "a redirect was refused: out of memory";
+    }
+}
+
+std::string HttpResolveLocation(const std::string& baseUrl, const std::string& location) {
+    try {
+        Target base;
+        std::string err;
+        const std::wstring w = StripFragment(Widen(baseUrl));
+        if (w.empty() || !CrackHttps(w, base, err)) return {};
+        const std::wstring loc = Widen(location);
+        if (loc.empty() && !location.empty()) return {};
+        return NarrowUtf8(Resolve(base, loc));
+    } catch (...) {
+        return {};
+    }
+}
+
+bool HttpBodyFits(size_t have, size_t more, size_t maxBytes) { return have <= maxBytes && more <= maxBytes - have; }
 
 HttpResult HttpGet(const std::string& url, size_t maxBytes, uint32_t timeoutMs, const std::atomic<bool>* cancel,
                    std::span<const std::string_view> allowedHosts) {
+    try {
+        HttpRequest req;
+        req.url = url;
+        return HttpSend(req, maxBytes, timeoutMs, cancel, allowedHosts);
+    } catch (...) {
+        HttpResult r;
+        r.error = "out of memory";
+        return r;
+    }
+}
+
+HttpResult HttpSend(const HttpRequest& req, size_t maxBytes, uint32_t timeoutMs, const std::atomic<bool>* cancel,
+                    std::span<const std::string_view> allowedHosts) {
+    const std::string& url = req.url;
+    const bool post = req.method == "POST";
     HttpResult r;
     auto fail = [&r](std::string e) {
         r.body.clear();
@@ -374,6 +485,7 @@ HttpResult HttpGet(const std::string& url, size_t maxBytes, uint32_t timeoutMs, 
         return fail(ErrorText(what, code));
     };
     try {
+        if (const std::string broken = RequestRuleBroken(req); !broken.empty()) return fail(broken);
         if (url.size() > kMaxUrlChars) return fail("the URL is too long");
         std::wstring current = Widen(url);
         if (current.empty()) return fail(url.empty() ? "the URL is empty" : "the URL is not valid UTF-8");
@@ -395,22 +507,26 @@ HttpResult HttpGet(const std::string& url, size_t maxBytes, uint32_t timeoutMs, 
         if (!WinHttpSetTimeouts(session.get(), setupMs, setupMs, setupMs, receiveMs))
             return fail(ErrorText("setting the timeouts", GetLastError()));
         SetDwordOption(session.get(), WINHTTP_OPTION_REDIRECT_POLICY, WINHTTP_OPTION_REDIRECT_POLICY_NEVER);
+        // A POST names its content type in the one header it adds (checked printable ASCII above).
+        const std::wstring headers = post ? L"Content-Type: " + std::wstring(req.contentType.begin(), req.contentType.end()) + L"\r\n"
+                                          : std::wstring();
+        const wchar_t* const verb = post ? L"POST" : L"GET";
 
         for (int hop = 0;; ++hop) {
-            if (hop > 0 && !CrackHttps(current, target, err)) return fail("a redirect was refused: " + err);
-            if (hop > 0 && !HostAllowed(target.host, allowedHosts))
-                return fail("a redirect was refused: the host " + NarrowAscii(target.host) + " is not allowed");
+            if (hop > 0) {
+                if (std::string why = HopRefused(current, target, allowedHosts); !why.empty()) return fail(std::move(why));
+            }
             if (Cancelled(cancel)) return fail("cancelled");
             const Handle connect(WinHttpConnect(session.get(), target.host.c_str(), INTERNET_DEFAULT_HTTPS_PORT, 0));
             if (!connect) return fail(ErrorText("connecting", GetLastError()));
             AsyncRequest request;   // declared after `connect`: closed (and its callback done) before it
-            if (const DWORD e = request.Open(connect.get(), target.object.c_str()); e != 0) return fail(ErrorText("opening the request", e));
+            if (const DWORD e = request.Open(connect.get(), verb, target.object.c_str()); e != 0) return fail(ErrorText("opening the request", e));
             SetDwordOption(request.get(), WINHTTP_OPTION_DISABLE_FEATURE, WINHTTP_DISABLE_COOKIES | WINHTTP_DISABLE_REDIRECTS);
             SetDwordOption(request.get(), WINHTTP_OPTION_AUTOLOGON_POLICY, WINHTTP_AUTOLOGON_SECURITY_LEVEL_HIGH);
 #ifdef WINHTTP_OPTION_DECOMPRESSION
             SetDwordOption(request.get(), WINHTTP_OPTION_DECOMPRESSION, WINHTTP_DECOMPRESSION_FLAG_ALL);   // Windows 8.1+; ignored if refused
 #endif
-            DWORD e = request.Finish(WinHttpSendRequest(request.get(), WINHTTP_NO_ADDITIONAL_HEADERS, 0, WINHTTP_NO_REQUEST_DATA, 0, 0, 0),
+            DWORD e = request.Finish(request.Send(headers, post ? std::string_view(req.body) : std::string_view()),
                                      WINHTTP_CALLBACK_STATUS_SENDREQUEST_COMPLETE, cancel);
             if (e != 0) return failCall("sending the request", e);
             e = request.Finish(WinHttpReceiveResponse(request.get(), nullptr), WINHTTP_CALLBACK_STATUS_HEADERS_AVAILABLE, cancel);
@@ -420,14 +536,14 @@ HttpResult HttpGet(const std::string& url, size_t maxBytes, uint32_t timeoutMs, 
                                      &status, &len, WINHTTP_NO_HEADER_INDEX))
                 return failCall("reading the status", GetLastError());
             r.status = static_cast<int>(std::min<DWORD>(status, 999));
-            if (status == 301 || status == 302 || status == 303 || status == 307 || status == 308) {
-                if (hop >= kMaxRedirects) return fail("too many redirects");
+            const HttpStep step = HttpStepForStatus(r.status, post, hop);
+            if (step.next == HttpNext::Fail) return fail(step.error);
+            if (step.next == HttpNext::FollowRedirect) {
                 const std::wstring loc = QueryLocation(request.get());
                 if (loc.empty()) return fail("a redirect without a Location header");
-                current = Resolve(target, loc);
+                current = Resolve(target, loc);   // checked at the top of the next hop (HopRefused)
                 continue;
             }
-            if (status != 200) return fail("HTTP status " + std::to_string(status));
 
             DWORD contentLength = 0;
             len = sizeof(contentLength);
@@ -440,7 +556,7 @@ HttpResult HttpGet(const std::string& url, size_t maxBytes, uint32_t timeoutMs, 
                 if (e != 0) return failCall("reading the response", e);
                 const DWORD avail = request.bytes();
                 if (avail == 0) break;
-                if (avail > maxBytes - r.body.size()) return fail("response too large");
+                if (!HttpBodyFits(r.body.size(), avail, maxBytes)) return fail("response too large");
                 const DWORD want = std::min(avail, kReadChunk);
                 e = request.Finish(WinHttpReadData(request.get(), request.buffer(), want, nullptr), WINHTTP_CALLBACK_STATUS_READ_COMPLETE,
                                    cancel);

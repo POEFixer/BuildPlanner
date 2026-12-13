@@ -20,11 +20,19 @@ Open the plugin's **Builds** tab and paste one of these (the Paste button reads 
 
 - a link to a build: `pobb.in`, `poe.ninja/poe2/pob/...`, `maxroll.gg/poe2/pob/...`, `poe2db.tw/pob/...`,
   `pastebin.com`, or a character page of the poe.ninja builds ladder;
+- a Mobalytics build: a build guide (`mobalytics.gg/poe-2/builds/...`) or a build on a profile
+  (`mobalytics.gg/poe-2/profile/<author>/builds/...`);
 - a build code exported from Path of Building (PoE2): *Import/Export Build -> Generate -> Copy*;
 - the XML of a Path of Building build.
 
 The build is imported at once and its hints show right away: no restart is needed. A Maxroll build guide is
 not a build by itself: open the guide's Path of Building link (`maxroll.gg/poe2/pob/...`) and paste that one.
+
+A Mobalytics build becomes one stage per variant, in the author's order and named like the variant (a variant
+without passive points is left out). Its passives, weapon set points, attribute choices, the options picked on
+choice passives, jewels, skills with their support gems and gear come along; anointments, the mods of jewels
+and a third weapon set do not. When Mobalytics changes its site, a link may stop importing until the plugin is
+updated: the Builds tab says so, and the build's Path of Building code, when its author offers one, still works.
 
 Imported builds stay in the list until you delete them. Click a build to follow it; rename it to tell your
 builds apart.
@@ -50,12 +58,16 @@ Open the game's passive tree:
 - a **green ring** is a point the build has and you do not; the **numbers** are the order to take them in, and
   the bright ring with **1** is the next point;
 - a **red ring** is a point you have and the build does not: refund it;
-- an **orange ring** is a point you took in another way than the build: with another weapon set, or with
-  another attribute on a "+5 to any Attribute" point. A small **I** / **II** or **S** / **D** / **I** badge says
-  what the build wants;
+- an **orange ring** is a point you took in another way than the build: with another weapon set, with
+  another attribute on a "+5 to any Attribute" point, or with another option on a passive that lets you choose
+  one (Path Seeker, Bannerlord, Lessons in War and the others). A small **I** / **II** or **S** / **D** / **I**
+  badge says what the build wants; the tooltip names the option the build picks;
 - the box at the top left sums it up: how many points to take, refund and adjust, your free points, and the
   next notable or keystone with its cost;
 - move the cursor over a ring to read what to do with that point and what it leads to.
+
+Passives a quest gives you (the Clan Relics, the Tattoos and the others) count as yours: they need no point and
+are never planned.
 
 The **Passives** tab shows the same as a list, also while the game is closed: the next objectives in order with
 their cost in points, the ascendancy, and the attribute and weapon set choices of the build.

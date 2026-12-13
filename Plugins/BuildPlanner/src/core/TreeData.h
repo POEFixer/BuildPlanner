@@ -1,9 +1,9 @@
 #pragma once
 // BuildPlanner - the passive tree data
 // TreeData.h - the PoE2 passive tree as a graph: Path of Building (PoE2)'s tree.json -> PassiveTree.
-// The plugin ships a stripped copy as data/tree.json
-// (tools/strip_tree.py); the loader reads an unstripped PoB tree.json too ("Update tree data").
-// Pure: no SDK, no ImGui.
+// The plugin ships a stripped copy as data/tree.json (tools/strip_tree.py, from tree.lua since 1_0);
+// the loader reads an unstripped PoB tree.json too ("Update tree data", which turns a tree.lua into
+// that JSON form first: LuaData.h). Pure: no SDK, no ImGui.
 //
 // What tree data is used for: node kinds, names, stats, the graph (adjacency), classes and
 // ascendancies. Node POSITIONS ON SCREEN come from the live UI (TreeReader.h), never from here:
@@ -13,6 +13,7 @@
 //
 // Threads: a PassiveTree is immutable after ParseTree. The App loads it on the job thread and
 // publishes it as shared_ptr<const PassiveTree>; any thread may read it.
+#include <atomic>
 #include <cstdint>
 #include <filesystem>
 #include <string>
@@ -20,6 +21,8 @@
 #include <unordered_map>
 #include <vector>
 
+#include "GamePassives.h"
+#include "Http.h"
 #include "Types.h"
 
 namespace bp {
@@ -37,7 +40,12 @@ enum NodeFlag : uint32_t {
     kNodeFreeAllocate = 1u << 9,          // "isFreeAllocate": costs no point
     kNodeSwitchable = 1u << 10,           // "isSwitchable": another class or ascendancy sees another passive
                                           // in this place (Node::variants)
-    kNodeConstrained = 1u << 11           // has "unlockConstraint" (Node::unlockNodes)
+    kNodeConstrained = 1u << 11,          // has "unlockConstraint" (Node::unlockNodes)
+    kNodeVariantChoice = 1u << 12,        // "isMultipleChoiceVariant": allocated as usual, and the player picks
+                                          // what it does from Node::choices (1.0: 15 ascendancy notables such
+                                          // as Path Seeker or Lessons in War)
+    kNodeVariantRequired = 1u << 13       // has "variantRequirement": exists only while a kNodeVariantChoice
+                                          // node has a choice (Node::requiredVariantNode / requiredVariant)
 };
 
 // One option of an attribute node, in PoB's override order (index 0 Str, 1 Dex, 2 Int).
@@ -47,10 +55,23 @@ struct AttrOption {
     Attr attr = Attr::None;
 };
 
+// One option of a kNodeVariantChoice node (the tree data's "options" list of an "isMultipleChoiceVariant"
+// node), in the data's order. The game keeps a character's pick as the pair (the node's id, effectId)
+// in its store of variant choices, the store attribute nodes use too.
+struct VariantChoice {
+    uint16_t effectId = 0;            // the option's own passive graph id (PassiveSkills): what the game
+                                      // stores as the pick. NOT a tree node: PassiveTree::choiceOf maps it
+                                      // to the node it is an option of
+    std::string name;                 // "Path of the Sorceress"
+    std::vector<std::string> stats;   // what the option does (may be empty)
+};
+
 // What a kNodeSwitchable node is for one class or one ascendancy (the tree data's "options" of an
 // "isSwitchable" node). In 0_5: 59 nodes are keyed by a CLASS name ("Witch", "Druid", "Huntress": the
 // class that shares its start with another one sees its own passive there, with its own id, name and
 // stats) and 19 by an ASCENDANCY name ("Abyssal Lich" reuses the Lich nodes; only the art differs).
+// In 1_0, 175 nodes, keyed by Witch, Druid, Huntress, Duelist, Shadow, Warrior, Mercenary, Monk and
+// Abyssal Lich.
 struct NodeVariant {
     std::string key;                  // a ClassInfo::name or an AscendancyInfo::name (display name)
     uint16_t id = 0;                  // the variant's own passive graph id, 0 = it has none (the base id is
@@ -104,6 +125,14 @@ struct Node {
     AttrOption options[3];            // kNodeAttribute only
     uint32_t choiceParent = kNoIndex; // kNodeMultipleChoiceOption: the kNodeMultipleChoice node it hangs off
     std::vector<uint32_t> unlockNodes;       // kNodeConstrained: every one must be allocated first
+    std::vector<VariantChoice> choices;      // kNodeVariantChoice only, in the data's order (at most 16)
+    // kNodeVariantRequired: the kNodeVariantChoice node whose pick decides whether this node exists, and
+    // the VariantChoice::effectId that pick must be (0 = any pick). In 1_0 the 16 warband passives of
+    // Master at Arms: 12 need one warband of "Lessons in War", 4 any warband. A requirement the data
+    // cannot resolve (an unknown node, a node without choices, an effectId that is none of its choices)
+    // is dropped with its flag.
+    uint32_t requiredVariantNode = kNoIndex;
+    uint16_t requiredVariant = 0;
     std::vector<std::string> stats;   // notables, keystones, jewel sockets, ascendancy nodes (the strip
                                       // tool drops the stats of plain small nodes)
 
@@ -134,6 +163,13 @@ struct Node {
         const NodeVariant* v = VariantFor(className, ascendancyName);
         return (v && v->hasStats) ? v->stats : stats;
     }
+    // The option of a kNodeVariantChoice node with this effectId; nullptr when it has none such.
+    const VariantChoice* ChoiceById(uint16_t effectId) const {
+        if (effectId == 0) return nullptr;
+        for (const VariantChoice& c : choices)
+            if (c.effectId == effectId) return &c;
+        return nullptr;
+    }
     // The game has a node element for it that can be allocated (not art, not a class start).
     bool Allocatable() const { return !Is(kNodeOnlyImage | kNodeClassStart); }
     // A node the planner routes to: notable, keystone or jewel socket.
@@ -152,9 +188,10 @@ struct AscendancyInfo {
     std::string name;                 // display name ("Abyssal Lich")
     std::string internalId;           // "Witch3b": what a BuildSpec::ascendancyId holds
     // The Node::ascendancy value its nodes carry: the name itself, except for an ascendancy that
-    // reuses another one's switchable nodes ("Abyssal Lich" -> "Lich"). Two ascendancies with one
-    // nodesName cannot be told apart by a character's allocated nodes: whenever one side comes from
-    // the game, compare ascendancies by nodesName, never by internalId.
+    // reuses another one's switchable nodes ("Abyssal Lich" -> "Lich": the data's "replace", else the
+    // nodes holding a variant keyed by its name). Two ascendancies with one nodesName cannot be told
+    // apart by a character's allocated nodes: whenever one side comes from the game, compare
+    // ascendancies by nodesName, never by internalId.
     std::string nodesName;
 };
 
@@ -175,14 +212,28 @@ struct PassiveTree {
     std::vector<int> skillsPerOrbit;
     std::vector<uint16_t> jewelSlots;         // the tree data's "jewelSlots" order
     std::unordered_map<uint16_t, uint32_t> indexById;   // Node::id -> node index (base ids only)
-    // NodeVariant::id -> the index of the node it is a variant of (72 ids in 0_5; none of them is a
-    // Node::id). Path of Building lists the BASE id of such a passive; what the game lists for a
-    // Witch, Druid or Huntress is not captured yet. So every id that comes from outside (a build, the
+    // NodeVariant::id -> the index of the node it is a variant of (72 ids in 0_5, 234 in 1_0; none of
+    // them is a Node::id). Path of Building lists the BASE id of such a passive; what the game lists for
+    // a Witch, Druid or Huntress is not captured yet. So every id that comes from outside (a build, the
     // character's list, a node element) goes through IndexOf / BaseId, which accept both.
     std::unordered_map<uint16_t, uint32_t> aliasOf;
     // AttrOption::id -> its attribute (filled by ParseTree; AttrOfOption falls back to a scan of the
     // attribute nodes when it is empty, e.g. for a tree built by hand).
     std::unordered_map<uint16_t, Attr> attrOfOption;
+    // VariantChoice::effectId -> the index of the kNodeVariantChoice node it is an option of (47 ids in
+    // 1_0). An effectId that is also a Node::id or an alias id is left out (the data would be
+    // ambiguous); IndexOf never accepts these ids: an option is no node.
+    std::unordered_map<uint16_t, uint32_t> choiceOf;
+    // The game's passives this tree data has no node for (GamePassives.h: quest-reward passives, the
+    // Pathfinder's alternate attribute options). Not filled by ParseTree: the App loads
+    // data/game_passives.json next to whichever tree it uses and hands it to AttachGame. IndexOf / Find
+    // never accept these ids.
+    GamePassives game;
+
+    // Sets `game`. A quest-reward passive this tree data DOES list (a later tree may) gets
+    // kNodeFreeAllocate: the game never charges a point for one, whatever the data says, so the
+    // reader's counts, the planner's costs and the stages agree with the game.
+    void AttachGame(GamePassives list);
 
     bool Empty() const { return nodes.empty(); }
     // The node of a base id OR of a variant id; kNoIndex / nullptr when unknown.
@@ -208,6 +259,8 @@ struct PassiveTree {
     uint32_t AscendancyStartNode(std::string_view nodesName) const;
     // Which attribute an option id of an attribute node means; Attr::None when it is no option id.
     Attr AttrOfOption(uint16_t optionId) const;
+    // The kNodeVariantChoice node an effectId is an option of (choiceOf); kNoIndex when it is none.
+    uint32_t VariantNodeOf(uint16_t effectId) const;
     // Ids that Path of Building lists in a tree but the game never lists as allocated: every class
     // start and ascendancy start node. Sorted ascending.
     std::vector<uint16_t> StartNodeIds() const;
@@ -225,26 +278,81 @@ struct PassiveTree {
 // Settings::treeDownloadedVersion. Never throws.
 bool ParseTree(std::string_view json, PassiveTree& out, std::string* error, std::string_view versionHint = {});
 
-// Reads a file (at most 64 MiB) and parses it. Never throws.
+// The largest tree data file LoadTreeFile reads. "Update tree data" saves nothing larger: a tree.json
+// download is capped below it (kTreeDownloadMaxBytes), and the JSON form LuaData makes of a tree.lua
+// within LuaLimits stays under it (at most 5 bytes per byte read; a test pins both).
+inline constexpr size_t kTreeFileMaxBytes = 64u << 20;
+
+// Reads a file (at most kTreeFileMaxBytes) and parses it. Never throws.
 bool LoadTreeFile(const std::filesystem::path& path, PassiveTree& out, std::string* error,
                   std::string_view versionHint = {});
 
-// ---- "Update tree data" (the HTTP itself runs in the App's job) ----
+// ---- "Update tree data" (the App's job runs DownloadNewestTree with HttpSend bound to kTreeUpdateHosts) ----
 
 // The hosts the update may contact.
 inline constexpr std::string_view kTreeUpdateHosts[] = {"api.github.com", "raw.githubusercontent.com"};
-inline constexpr size_t kTreeDownloadMaxBytes = 32u << 20;
+inline constexpr size_t kTreeListingMaxBytes = 2u << 20;
+inline constexpr uint32_t kTreeListingTimeoutMs = 20000;
+inline constexpr size_t kTreeDownloadMaxBytes = 32u << 20;   // tree.json or tree.lua (1_0's tree.lua: 2.8 MB;
+                                                              // LuaLimits caps what tree.lua may be)
 inline constexpr uint32_t kTreeDownloadTimeoutMs = 60000;
 
 // The GitHub API listing of Path of Building (PoE2)'s src/TreeData folder (JSON array of entries).
 std::string TreeListingUrl();
-// The newest version folder in that listing ("0_5": compared numerically part by part; folders that
+// The newest version folder in that listing ("1_0": compared numerically part by part; folders that
 // are not <digits>_<digits> are ignored). "" when the listing holds none or is not JSON.
 std::string NewestTreeVersion(std::string_view listingJson);
 // The raw tree.json of a version folder. "" when `version` is not <digits>_<digits> (nothing else
 // may end up in the URL path).
 std::string TreeFileUrl(std::string_view version);
+// The raw tree.lua of a version folder (the only form Path of Building ships from 1_0 on); "" as above.
+std::string TreeLuaUrl(std::string_view version);
 // Compares two version strings ("0_4" < "0_5" < "1_0"): -1, 0, 1. An unparsable one is the smaller.
 int CompareTreeVersions(std::string_view a, std::string_view b);
+
+// What DownloadNewestTree got.
+struct TreeDownload {
+    bool ok = false;
+    bool cancelled = false;
+    std::string version;       // the version folder ("1_0"), "" before the listing named one
+    std::string fileName;      // "tree.json" or "tree.lua": the file the tree came from
+    std::string jsonText;      // the tree in the JSON form (tree.json as served, or tree.lua through
+                               // LuaDataToJson): what config/tree.json gets, so the loader stays JSON-only
+    PassiveTree tree;          // ParseTree(jsonText, version as the hint)
+    std::string error;         // English, "" when ok
+    int httpStatus = 0;        // the last HTTP status seen, 0 = none
+};
+
+// "Update tree data" without the file write: the listing -> its newest version -> that folder's
+// tree.json; when tree.json answers 404 (from 1_0 on), its tree.lua read by LuaDataToJson (LuaData.h,
+// default limits). A JSON form over kTreeFileMaxBytes is refused (the loader could not read it back),
+// and the tree must parse before ok. Every request goes through `http` (the listing with
+// kTreeListingMaxBytes / kTreeListingTimeoutMs, a file with kTreeDownloadMaxBytes /
+// kTreeDownloadTimeoutMs; each a GET); `cancel` (may be null) is checked between steps and handed to `http`. Runs on
+// the job thread. Never throws.
+TreeDownload DownloadNewestTree(const HttpFn& http, const std::atomic<bool>* cancel);
+
+// At load: is a downloaded tree (config/tree.json) used rather than the bundled data/tree.json? Yes
+// unless its version is OLDER than the bundled one's (CompareTreeVersions: a version that cannot be
+// read is the older): a tree downloaded under an earlier plugin release must not shadow the newer
+// data a later release brings, while an update the user made of the same or a newer version stays.
+bool DownloadedTreeWins(std::string_view downloadedVersion, std::string_view bundledVersion);
+
+// What "Update tree data" checks a download against before it replaces anything, the game list
+// already attached to it (PassiveTree::AttachGame): the data the plugin brings must not lose what it
+// holds, and what the game list cannot follow is said.
+struct TreeDataCheck {
+    // Passives that hold a pick in the plugin's own data (an attribute node, a kNodeVariantChoice node)
+    // and are nodes of the download WITHOUT that kind, or without one of those options (a format change
+    // upstream): the character reader would refuse every character with a pick on one, so the App does
+    // not use such a download (the data in use stays, and the player is told).
+    int lostChoices = 0;
+    // Options of the download's choice passives that the game list names no game Id for
+    // (GamePassives::choiceOptions; a newer tree's new choice passives): the reader and the planner
+    // follow them through the tree data, but a Mobalytics build's pick on one cannot be matched and is
+    // not imported. The download is used, and the player is told.
+    int unnamedOptions = 0;
+};
+TreeDataCheck CheckDownloadedTree(const PassiveTree& download, const PassiveTree& bundled);
 
 } // namespace bp

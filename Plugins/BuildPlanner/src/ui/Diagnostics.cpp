@@ -104,6 +104,14 @@ std::string ImportProblemText(ImportProblem problem, const std::string& detail) 
     case ImportProblem::Parse: return I18n::TrF("import_problem_parse", {{"detail", detail}});
     case ImportProblem::NoSpecs: return I18n::Tr("import_problem_no_tree");
     case ImportProblem::Cancelled: return I18n::Tr("import_cancelled");
+    case ImportProblem::MobalyticsPoe1: return I18n::Tr("import_problem_moba_poe1");
+    case ImportProblem::MobalyticsNotBuild: return I18n::Tr("import_problem_moba_not_build");
+    case ImportProblem::MobalyticsNotFound: return I18n::Tr("import_problem_moba_not_found");
+    case ImportProblem::MobalyticsPrivate: return I18n::Tr("import_problem_moba_private");
+    case ImportProblem::MobalyticsFormat: return I18n::Tr("import_problem_moba_format");
+    case ImportProblem::MobalyticsDownload: return I18n::TrF("import_problem_moba_download", {{"detail", detail}});
+    case ImportProblem::MobalyticsNoVariants: return I18n::Tr("import_problem_moba_no_variants");
+    case ImportProblem::MobalyticsBusy: return I18n::Tr("import_problem_moba_busy");
     }
     return {};
 }
@@ -162,13 +170,19 @@ void ReadersTable(const GameView& v) {
         ReaderRow(Tr("diag_part_tree"), tone(t.problem == TreeProblem::NotInGame), TreeProblemText(t.problem));
     }
 
-    // The character's passives.
+    // The character's passives, then what the store of variant choices and the quest-reward passives
+    // gave: after a patch a wrong read shows here first (skipped entries, a count the game disagrees with).
     const CharState& c = *v.character;
     if (c.valid) {
-        ReaderRow(Tr("diag_part_character"), ReaderTone::Ok,
-                  TrF("diag_character_found", {{"level", Num(c.level)},
-                                               {"passives", Num(static_cast<long long>(c.allocated.size()))},
-                                               {"free", Num(c.freePoints)}}));
+        std::string text = TrF("diag_character_found", {{"level", Num(c.level)},
+                                                        {"passives", Num(static_cast<long long>(c.allocated.size()))},
+                                                        {"free", Num(c.freePoints)}});
+        text += " " + TrF("diag_character_choices", {{"choices", Num(static_cast<long long>(c.attributes.size() + c.variants.size()))},
+                                                     {"skipped", Num(c.variantsUnknown)},
+                                                     {"quest", Num(static_cast<long long>(c.questPassives.size()))}});
+        if (c.questCounter >= 0 && c.questCounter != static_cast<int>(c.questPassives.size()))
+            text += " " + TrF("diag_character_quest_counter", {{"counter", Num(c.questCounter)}});
+        ReaderRow(Tr("diag_part_character"), ReaderTone::Ok, text);
     } else {
         ReaderRow(Tr("diag_part_character"), tone(c.problem == CharProblem::NotInGame), CharProblemText(c.problem));
     }

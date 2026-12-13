@@ -20,12 +20,14 @@
 // gems like that). So a gem's tier is the roman numeral its English name ends with (GemInfo::tier,
 // SplitGemTier) and two gems are tiers of one gem when the names without the numeral are equal
 // (GemInfo::tierBase) and the families do not contradict: SameGemOtherTier.
-// Eight supports name their FIRST tier without a numeral while the next one has it ("Living Lightning"
-// and "Living Lightning II"; also Accelerated Growth, Ambrosia, Fan The Flames, Mark for Death, Mark of
-// Siphoning, Shock Conduction, Thrill of the Kill in Gems.lua 601768bd). So Parse gives a gem without a
-// numeral tier 1 (tierBase = its name) when the table also holds a gem named exactly "<that name> II";
-// every other gem without a numeral keeps tier 0. SplitGemTier itself (the name-only fallback without
-// the table) stays strict: "Living Lightning" alone has no tier.
+// Some supports name their FIRST tier without a numeral while the next one has it ("Pin" and "Pin II";
+// also Armour Break, Bounty, Open Wound and Practical Magic in Gems.lua of 1.0, eight others such as
+// Living Lightning in 0.5, which 1.0 names "Living Lightning I"). So Parse gives a gem without a numeral
+// tier 1 (tierBase = its name) when the table also holds a gem of the same kind (support or not) named
+// exactly "<that name> II"; every other gem without a numeral keeps tier 0. The kind matters: the ACTIVE
+// gem "Impaling Blade" is the skill the support "Impaling Blade II" triggers, not its first tier. A tier
+// renamed without a numeral ("Master's Will", Bidding III in 0.5) has no tier: names decide. SplitGemTier
+// itself (the name-only fallback without the table) stays strict: "Pin" alone has no tier.
 //
 // Ids: Path of Building and the game write both "Metadata/Items/Gems/..." and "Metadata/Items/Gem/...".
 // Every lookup here goes through NormalizeGemId, so the two spellings are one gem.
@@ -98,14 +100,22 @@ public:
     const GemInfo* Find(std::string_view gemId, std::string_view variantId = {}) const;
     // By English name, ASCII case-insensitive ("Fireball"). nullptr when unknown or ambiguous.
     const GemInfo* FindByName(std::string_view name) const;
+    // By English name among the support gems (`support`) or among the others only; ASCII
+    // case-insensitive. nullptr when unknown or ambiguous within that kind.
+    const GemInfo* FindByName(std::string_view name, bool support) const;
     // By granted effect id ("FireballPlayer"). nullptr when unknown.
     const GemInfo* FindBySkillId(std::string_view skillId) const;
+    // By granted effect id, ASCII case-insensitive ("fireballplayer": how a build site may spell it).
+    // nullptr when unknown or when two ids differ only in case.
+    const GemInfo* FindBySkillIdAnyCase(std::string_view skillId) const;
 
 private:
     std::vector<GemInfo> m_gems;
     std::unordered_map<std::string, std::vector<uint32_t>> m_byId;   // normalized id -> rows
     std::unordered_map<std::string, uint32_t> m_byName;              // lower-case name -> row (kNoIndex = ambiguous)
+    std::unordered_map<std::string, uint32_t> m_byNameKind[2];       // [support] lower-case name -> row (kNoIndex = ambiguous)
     std::unordered_map<std::string, uint32_t> m_bySkill;
+    std::unordered_map<std::string, uint32_t> m_bySkillLower;        // lower-case skill id -> row (kNoIndex = ambiguous)
     std::string m_source, m_commit;
 };
 

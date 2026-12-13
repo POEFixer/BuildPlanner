@@ -272,6 +272,13 @@ std::string NodeLabel(const Node& n, const PlanView& pv) {
     return "#" + std::to_string(static_cast<unsigned>(n.id));
 }
 
+// The name of a variant-choice passive's option (Node::choices); "" when the node has no such option.
+const std::string& ChoiceName(const Node& n, uint16_t effectId) {
+    static const std::string none;
+    const VariantChoice* c = n.ChoiceById(effectId);
+    return c ? c->name : none;
+}
+
 const char* AttrName(Attr a) {
     switch (a) {
     case Attr::Str: return I18n::Tr("ov_attr_str");
@@ -348,6 +355,11 @@ void AddStateLines(Card& card, const PassiveTree& tree, const PlanView& pv, cons
     const ImU32 color = theme::Opaque(d.color);
     const WeaponSet wantSet = plan.wantSet[d.node];
     const Attr wantAttr = plan.wantAttr[d.node];
+    // The build's pick on a variant-choice passive (Planner.h Plan::wantVariant), named like an attribute.
+    const std::string& wantOption = ChoiceName(n, plan.wantVariant[d.node]);   // sizes checked in DrawTree
+    const auto optionLine = [&] {
+        if (!wantOption.empty()) card.Line(I18n::TrF("ov_tip_pick", {{"option", theme::Shortened(wantOption, kMaxTitleBytes)}}), theme::kText);
+    };
     const auto setLine = [&](WeaponSet set) {
         card.Line(set == WeaponSet::One ? I18n::Tr("ov_tip_set_one") : set == WeaponSet::Two ? I18n::Tr("ov_tip_set_two") : I18n::Tr("ov_tip_set_none"),
                   set == WeaponSet::One ? theme::kSetOne : set == WeaponSet::Two ? theme::kSetTwo : theme::kText);
@@ -362,6 +374,7 @@ void AddStateLines(Card& card, const PassiveTree& tree, const PlanView& pv, cons
         if (wantSet != WeaponSet::None) setLine(wantSet);
         if (n.Is(kNodeAttribute) && wantAttr != Attr::None)
             card.Line(I18n::TrF("ov_tip_choose", {{"attribute", AttrName(wantAttr)}}), theme::AttrColor(wantAttr));
+        optionLine();
         if (!n.CostsPoint()) card.Small(I18n::Tr("ov_tip_free"));
         break;
     case NodeState::Wrong: card.Line(I18n::Tr("ov_tip_refund"), color); break;
@@ -371,6 +384,7 @@ void AddStateLines(Card& card, const PassiveTree& tree, const PlanView& pv, cons
         if (plan.adjustBits[d.node] & kAdjustWeaponSet) setLine(wantSet);
         if ((plan.adjustBits[d.node] & kAdjustAttribute) && wantAttr != Attr::None)
             card.Line(I18n::TrF("ov_tip_choose", {{"attribute", AttrName(wantAttr)}}), theme::AttrColor(wantAttr));
+        if (plan.adjustBits[d.node] & kAdjustVariant) optionLine();
         break;
     case NodeState::Ok: card.Line(I18n::Tr("ov_tip_ok"), color); break;
     case NodeState::None:
@@ -498,7 +512,7 @@ void BuildSummary(Card& card, App& app, const PassiveTree& tree) {
     const std::string stage = SpecLabel(*av.build, av.stages, av.sets.spec);
     card.Inline({{name, theme::kCaption}, {stage, theme::kTextDim}});
 
-    const int take = plan.missing + plan.ascMissing, refund = plan.wrong + plan.ascWrong, adjust = plan.adjust;
+    const int take = plan.missing + plan.ascMissing, refund = plan.wrong + plan.ascWrong, adjust = plan.adjust + plan.ascAdjust;
     const std::string takeText = I18n::TrF("ov_sum_take", {{"n", Num(take)}});
     const std::string refundText = refund > 0 ? I18n::TrF("ov_sum_refund", {{"n", Num(refund)}}) : std::string();
     const std::string adjustText = adjust > 0 ? I18n::TrF("ov_sum_adjust", {{"n", Num(adjust)}}) : std::string();
@@ -570,7 +584,7 @@ void DrawTree(App& app) {
     const Plan& plan = pv.plan;
     const size_t n = tree.nodes.size();
     if (plan.state.size() != n || plan.stepOf.size() != n || plan.wantSet.size() != n || plan.wantAttr.size() != n ||
-        plan.adjustBits.size() != n || pv.numbers.number.size() != n || table.uiOfNode.size() != n)
+        plan.wantVariant.size() != n || plan.adjustBits.size() != n || pv.numbers.number.size() != n || table.uiOfNode.size() != n)
         return;
 
     const float cw = f.clientW, ch = f.clientH;

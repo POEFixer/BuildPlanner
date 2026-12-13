@@ -21,6 +21,7 @@
 
 #include "BuildStore.h"   // Utf8Clamp
 #include "GemData.h"
+#include "Mobalytics.h"
 #include "PobItem.h"
 #include "miniz/miniz.h"
 
@@ -594,7 +595,7 @@ struct AscendancyList {
 
 struct VersionAscendancies {
     std::string_view version;
-    AscendancyList classes[8];
+    AscendancyList classes[10];   // {-1, {}} past the version's classes
 };
 
 constexpr VersionAscendancies kAscendancies[] = {
@@ -606,6 +607,8 @@ constexpr VersionAscendancies kAscendancies[] = {
       {7, {"Sorceress1", "Sorceress2"}},
       {10, {"Monk2", "Monk3"}},
       {-1, {}},
+      {-1, {}},
+      {-1, {}},
       {-1, {}}}},
     {"0_2",
      {{2, {"Ranger1", "Ranger3"}},
@@ -615,6 +618,8 @@ constexpr VersionAscendancies kAscendancies[] = {
       {1, {"Witch1", "Witch2", "Witch3"}},
       {7, {"Sorceress1", "Sorceress2"}},
       {10, {"Monk2", "Monk3"}},
+      {-1, {}},
+      {-1, {}},
       {-1, {}}}},
     {"0_3",
      {{2, {"Ranger1", "Ranger3"}},
@@ -624,6 +629,8 @@ constexpr VersionAscendancies kAscendancies[] = {
       {1, {"Witch1", "Witch2", "Witch3", "Witch3b"}},
       {7, {"Sorceress1", "Sorceress2"}},
       {10, {"Monk2", "Monk3"}},
+      {-1, {}},
+      {-1, {}},
       {-1, {}}}},
     {"0_4",
      {{2, {"Ranger1", "Ranger3"}},
@@ -633,7 +640,9 @@ constexpr VersionAscendancies kAscendancies[] = {
       {11, {"Druid1", "Druid2"}},
       {1, {"Witch1", "Witch2", "Witch3", "Witch3b"}},
       {7, {"Sorceress1", "Sorceress2", "Sorceress3"}},
-      {10, {"Monk2", "Monk3"}}}},
+      {10, {"Monk2", "Monk3"}},
+      {-1, {}},
+      {-1, {}}}},
     {"0_5",
      {{2, {"Ranger1", "Ranger3"}},
       {8, {"Huntress1", "Huntress2", "Huntress3"}},
@@ -642,15 +651,27 @@ constexpr VersionAscendancies kAscendancies[] = {
       {11, {"Druid1", "Druid2"}},
       {1, {"Witch1", "Witch2", "Witch3", "Witch3b"}},
       {7, {"Sorceress1", "Sorceress2", "Sorceress3"}},
-      {10, {"Monk1", "Monk2", "Monk3"}}}},
+      {10, {"Monk1", "Monk2", "Monk3"}},
+      {-1, {}},
+      {-1, {}}}},
+    {"1_0",
+     {{1, {"Witch1", "Witch2", "Witch3", "Witch3b"}},
+      {2, {"Ranger1", "Ranger3"}},
+      {3, {"Duelist1", "Duelist2"}},
+      {4, {"Shadow1", "Shadow2"}},
+      {6, {"Warrior1", "Warrior2", "Warrior3"}},
+      {7, {"Sorceress1", "Sorceress2", "Sorceress3"}},
+      {8, {"Huntress1", "Huntress2", "Huntress3"}},
+      {9, {"Mercenary1", "Mercenary2", "Mercenary3"}},
+      {10, {"Monk1", "Monk2", "Monk3"}},
+      {11, {"Druid1", "Druid2"}}}},
 };
 
-constexpr int kKnownClassIds[] = {1, 2, 6, 7, 8, 9, 10, 11};   // the integerIds of 0_4 and 0_5
-
-bool KnownVersion(std::string_view v) {
+// The ascendancy lists of a version this table knows; nullptr otherwise.
+const VersionAscendancies* VersionRow(std::string_view v) {
     for (const VersionAscendancies& va : kAscendancies)
-        if (va.version == v) return true;
-    return false;
+        if (va.version == v) return &va;
+    return nullptr;
 }
 
 // "0_5" style: digits '_' digits, at most 16 characters.
@@ -725,6 +746,8 @@ struct SpecDraft {
     std::vector<std::string> strNodes, dexNodes, intNodes;
     std::vector<std::pair<uint16_t, int>> sockets;          // (node, <Item id>) in document order
     std::vector<std::pair<uint16_t, std::string>> notes;    // in document order
+    std::vector<std::pair<uint16_t, uint16_t>> variants;    // <VariantOverride> (node, effect) in document order
+    size_t badVariants = 0;                                  // <VariantOverride>s without two usable ids
 };
 
 struct GroupDraft {
@@ -843,6 +866,21 @@ BuildSpec FinishSpec(const SpecDraft& d, size_t index, Warnings& warn, std::vect
     sp.attrInt = collect(d.intNodes);
     sp.attrDex = Minus(collect(d.dexNodes), sp.attrInt);
     sp.attrStr = Minus(Minus(collect(d.strNodes), sp.attrInt), sp.attrDex);
+
+    // Variant picks: the later <VariantOverride> of a node wins; a pick on a passive the tree does not
+    // allocate does nothing in the game and is dropped.
+    if (d.badVariants > 0)
+        warn.Add(where + ": " + std::to_string(d.badVariants) + " variant picks without a passive id and an option id dropped");
+    std::map<uint16_t, uint16_t> picks;
+    for (const auto& [node, effect] : d.variants) picks[node] = effect;
+    for (const auto& [node, effect] : picks) {
+        if (!std::binary_search(sp.nodes.begin(), sp.nodes.end(), node)) continue;
+        if (sp.variants.size() >= kMaxSpecVariants) {
+            warn.Add(where + ": variant picks over the limit of " + std::to_string(kMaxSpecVariants) + " dropped");
+            break;
+        }
+        sp.variants.push_back(SpecVariant{node, effect});
+    }
 
     // Sockets: one jewel per node, the last <Socket> of a node wins (as Path of Building's table does).
     std::map<uint16_t, int> sockets;
@@ -1035,6 +1073,28 @@ bool IsId(std::string_view s) {
     return true;
 }
 
+// A Mobalytics build slug: [a-z0-9-]{1,128}.
+bool IsMobalyticsSlug(std::string_view s) {
+    if (s.empty() || s.size() > kMobalyticsMaxSlugChars) return false;
+    for (char c : s)
+        if (!((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-')) return false;
+    return true;
+}
+
+// A uuid: 8-4-4-4-12 hex digits, either case.
+bool IsUuid(std::string_view s) {
+    if (s.size() != 36) return false;
+    for (size_t i = 0; i < s.size(); ++i) {
+        const char c = s[i];
+        if (i == 8 || i == 13 || i == 18 || i == 23) {
+            if (c != '-') return false;
+        } else if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F'))) {
+            return false;
+        }
+    }
+    return true;
+}
+
 // Splits a path on '/', dropping empty segments (a leading or trailing slash).
 std::vector<std::string_view> Segments(std::string_view path) {
     std::vector<std::string_view> out;
@@ -1173,6 +1233,37 @@ Classified ClassifyLink(std::string_view t) {
                 const size_t n = sg.size() - (sg.back() == "raw" ? 1 : 0);
                 if (n == 2 && IsId(sg[1]) && sg[1] != "raw")
                     return link(InputKind::Poe2dbLink, "https://poe2db.tw/pob/" + std::string(sg[1]) + "/raw");
+            }
+        } else if (lp.host == kMobalyticsHost) {
+            // poe-2/builds/<slug> (a featured guide); poe-2/profile/<author>/builds/<uuid | slug> (a
+            // community build); any other poe-2/ page is no build; poe/ is Path of Exile 1.
+            if (!sg.empty() && sg[0] == "poe-2") {
+                Classified m;
+                m.fetchUrl = kMobalyticsApiUrl;
+                if (sg.size() == 3 && sg[1] == "builds" && IsMobalyticsSlug(sg[2])) {
+                    m.kind = InputKind::MobalyticsFeatured;
+                    m.docId = std::string(sg[2]);
+                    return m;
+                }
+                if (sg.size() == 5 && sg[1] == "profile" && IsId(sg[2]) && sg[3] == "builds") {
+                    if (IsUuid(sg[4])) {
+                        m.kind = InputKind::MobalyticsById;
+                        for (const char ch : sg[4]) m.docId.push_back(LowerAscii(ch));
+                        return m;
+                    }
+                    if (IsMobalyticsSlug(sg[4])) {
+                        m.kind = InputKind::MobalyticsBySlug;
+                        m.docId = std::string(sg[4]);
+                        m.author = std::string(sg[2]);
+                        return m;
+                    }
+                }
+                c.kind = InputKind::MobalyticsNotBuild;
+                return c;
+            }
+            if (!sg.empty() && sg[0] == "poe") {
+                c.kind = InputKind::MobalyticsPoe1;
+                return c;
             }
         }
     }
@@ -1395,11 +1486,17 @@ bool ParseXmlImpl(std::string_view xml, BuildData& out, std::string* error, cons
                     const int itemId = AttrInt(sc, "itemId", 0, kMaxItemId, 0);
                     if (node >= 0 && itemId > 0 && spec.sockets.size() < 4096) spec.sockets.emplace_back(static_cast<uint16_t>(node), itemId);
                 } else if (inOverrides && name == "AttributeOverride") {
+                    // 1.0 may give it <other id dn> children (attribute choices of another kind): not read.
                     if (spec.strNodes.size() < kMaxListsPerSpec) {
                         if (auto v = AttrOf(sc, "strNodes")) spec.strNodes.push_back(std::move(*v));
                         if (auto v = AttrOf(sc, "dexNodes")) spec.dexNodes.push_back(std::move(*v));
                         if (auto v = AttrOf(sc, "intNodes")) spec.intNodes.push_back(std::move(*v));
                     }
+                } else if (inOverrides && name == "VariantOverride") {
+                    const int node = AttrInt(sc, "nodeId", 0, 0xFFFF, -1);
+                    const int effect = AttrInt(sc, "effectId", 1, 0xFFFF, -1);
+                    if (node < 0 || effect < 1) ++spec.badVariants;
+                    else if (spec.variants.size() < 4096) spec.variants.emplace_back(static_cast<uint16_t>(node), static_cast<uint16_t>(effect));
                 } else if (inNotes && name == "Note") {
                     const int node = AttrInt(sc, "nodeId", 0, 0xFFFF, -1);
                     noteValid = node >= 0;
@@ -1703,8 +1800,8 @@ bool DecodeBody(std::string_view raw, const std::string& url, const GemData* gem
 
 bool IsCancelled(const std::atomic<bool>* cancel) { return cancel && cancel->load(); }
 
-// One download through the seam. false with r.problem / r.detail set.
-bool Download(const HttpGetFn& http, const std::string& url, const std::atomic<bool>* cancel, ImportResult& r, HttpResult& h) {
+// One GET through the seam. false with r.problem / r.detail set.
+bool Download(const HttpFn& http, const std::string& url, const std::atomic<bool>* cancel, ImportResult& r, HttpResult& h) {
     if (IsCancelled(cancel)) {
         r.problem = ImportProblem::Cancelled;
         r.detail = "cancelled";
@@ -1715,7 +1812,9 @@ bool Download(const HttpGetFn& http, const std::string& url, const std::atomic<b
         r.detail = "downloads are not available";
         return false;
     }
-    h = http(url, kImportMaxBytes, kImportTimeoutMs, cancel);
+    HttpRequest get;
+    get.url = url;
+    h = http(get, kImportMaxBytes, kImportTimeoutMs, cancel);
     if (h.status > 0) r.httpStatus = h.status;
     if (h.error == "cancelled" || IsCancelled(cancel)) {
         r.problem = ImportProblem::Cancelled;
@@ -1737,7 +1836,7 @@ bool Download(const HttpGetFn& http, const std::string& url, const std::atomic<b
 }
 
 // The poe.ninja character page: the snapshot of the league, then the character with its PoB export.
-bool ImportNinjaCharacter(const Classified& c, const std::atomic<bool>* cancel, const HttpGetFn& http, const GemData* gems, ImportResult& r) {
+bool ImportNinjaCharacter(const Classified& c, const std::atomic<bool>* cancel, const HttpFn& http, const GemData* gems, ImportResult& r) {
     using json = nlohmann::json;
     HttpResult h;
     if (!Download(http, kNinjaIndexUrl, cancel, r, h)) return false;
@@ -1826,7 +1925,10 @@ bool StartsImport(InputKind kind) {
     case InputKind::MaxrollPobLink:
     case InputKind::Poe2dbLink:
     case InputKind::PastebinLink:
-    case InputKind::PoeNinjaCharacter: return true;
+    case InputKind::PoeNinjaCharacter:
+    case InputKind::MobalyticsFeatured:
+    case InputKind::MobalyticsById:
+    case InputKind::MobalyticsBySlug: return true;
     default: return false;
     }
 }
@@ -1927,9 +2029,10 @@ int ClassIdFromLegacy(std::string_view treeVersion, int legacyClassId) {
     const std::string_view v = treeVersion.empty() ? std::string_view("0_1") : treeVersion;
     for (const LegacyClasses& m : kLegacyClassMaps)
         if (m.version == v) return legacyClassId < 8 ? m.classByIndex[legacyClassId] : -1;
-    if (v == "0_4" || v == "0_5") {
-        for (const int id : kKnownClassIds)
-            if (id == legacyClassId) return id;
+    // From 0_4 on the attribute is the integerId: a version of the table knows its classes.
+    if (const VersionAscendancies* row = VersionRow(v)) {
+        for (const AscendancyList& l : row->classes)
+            if (l.classId >= 1 && l.classId == legacyClassId) return legacyClassId;
         return -1;
     }
     // A newer tree than this table knows: the attribute is the integerId (as from 0_4 on).
@@ -1937,18 +2040,17 @@ int ClassIdFromLegacy(std::string_view treeVersion, int legacyClassId) {
 }
 
 std::string AscendancyIdFromLegacy(std::string_view treeVersion, int classIntegerId, int ascendClassId) {
-    if (ascendClassId <= 0 || ascendClassId > 4 || classIntegerId < 0) return {};
+    if (ascendClassId <= 0 || ascendClassId > 4 || classIntegerId < 1) return {};
     const std::string_view v = treeVersion.empty() ? std::string_view("0_1") : treeVersion;
-    const VersionAscendancies* table = &kAscendancies[std::size(kAscendancies) - 1];   // unknown: the newest
-    if (KnownVersion(v))
-        for (const VersionAscendancies& va : kAscendancies)
-            if (va.version == v) table = &va;
+    const VersionAscendancies* table = VersionRow(v);
+    if (!table) table = &kAscendancies[std::size(kAscendancies) - 1];   // unknown: the newest
     for (const AscendancyList& l : table->classes)
         if (l.classId == classIntegerId) return std::string(l.ids[ascendClassId - 1]);
     return {};
 }
 
-ImportResult ImportFromText(std::string_view text, const std::atomic<bool>* cancel, const HttpGetFn& http, const GemData* gems) {
+ImportResult ImportFromText(std::string_view text, const std::atomic<bool>* cancel, const HttpFn& http, const GemData* gems,
+                            const PassiveTree* tree) {
     ImportResult r;
     auto fail = [&r](ImportProblem p, std::string detail) {
         r.ok = false;
@@ -1967,7 +2069,14 @@ ImportResult ImportFromText(std::string_view text, const std::atomic<bool>* canc
         case InputKind::Empty: return fail(ImportProblem::Empty, "nothing to import");
         case InputKind::Unknown:
             return fail(ImportProblem::Unrecognized,
-                        "not a Path of Building code, PoB XML or a pobb.in / poe.ninja / maxroll / poe2db / pastebin link");
+                        "not a Path of Building code, PoB XML or a pobb.in / poe.ninja / maxroll / poe2db / pastebin / mobalytics link");
+        case InputKind::MobalyticsPoe1:
+            return fail(ImportProblem::MobalyticsPoe1,
+                        "a Path of Exile 1 page on Mobalytics: paste a Path of Exile 2 build (mobalytics.gg/poe-2/...)");
+        case InputKind::MobalyticsNotBuild:
+            return fail(ImportProblem::MobalyticsNotBuild,
+                        "a Mobalytics page that is no build: open a build (mobalytics.gg/poe-2/builds/... or a profile's build) and "
+                        "paste its address, or paste the build's Path of Building code");
         case InputKind::MaxrollGuide:
             return fail(ImportProblem::MaxrollGuide,
                         "a maxroll build guide or planner link holds no Path of Building code: open the guide's Path of Building "
@@ -1997,6 +2106,12 @@ ImportResult ImportFromText(std::string_view text, const std::atomic<bool>* canc
         case InputKind::PoeNinjaCharacter:
             r.source = Utf8Clamp(t, kMaxSourceBytes);
             if (!ImportNinjaCharacter(c, cancel, http, gems, r)) return fail(r.problem, r.detail);
+            break;
+        case InputKind::MobalyticsFeatured:
+        case InputKind::MobalyticsById:
+        case InputKind::MobalyticsBySlug:
+            r.source = Utf8Clamp(t, kMaxSourceBytes);
+            if (!ImportMobalytics(c, cancel, http, gems, tree, r)) return fail(r.problem, r.detail);
             break;
         }
         bool anyNodes = false;

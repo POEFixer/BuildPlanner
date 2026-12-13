@@ -12,8 +12,9 @@
 //     1..256 children of its own is a group inside a container (the ascendancy container): its
 //     children are the candidates instead. A node's own children (a socketed jewel) are never walked.
 //   - Elements whose ids name kNodeOnlyImage / kNodeClassStart passives (the mastery art) count as
-//     resolved but are not in the table: nothing is drawn or allocated there. An id met twice keeps the
-//     first element unless only the later one is visible.
+//     resolved but are not in the table: nothing is drawn or allocated there. So do the quest-reward
+//     passives of the game list (the tree data has no node for them), and their children are never
+//     walked as a group. An id met twice keeps the first element unless only the later one is visible.
 //   - Over 1 % of the walked elements unreadable is a torn read (ReadFailed, retried), not a mismatch.
 //   - The occluders are the panel's children other than the canvas covering 0..25 % of the panel; the
 //     table lists the visible ones (largest first), refreshed every tick while the tree is open.
@@ -77,6 +78,10 @@ std::optional<uint16_t> ResolveId(IGame& game, const Offsets& o, uint64_t elemen
 uint32_t KnownIndex(const PassiveTree& tree, std::optional<uint16_t> id) {
     return id ? tree.IndexOf(*id) : kNoIndex;
 }
+
+// A quest-reward passive of the game list that the tree data has no node for: the game draws it on
+// the tree (1.0: node kind 9), the data cannot, so it resolves without a table entry.
+bool IsGameQuestPassive(const PassiveTree& tree, std::optional<uint16_t> id) { return id && tree.game.IsQuest(*id); }
 
 // The first element below `under` (depth 1, hidden ones too) with this control name; 0 = none.
 uint64_t FindNamed(IGame& g, uint64_t under, const char* name) {
@@ -285,12 +290,16 @@ struct TreeReaderImpl {
                     ++unreadable;
                     continue;
                 }
-                const uint32_t idx = KnownIndex(tree, ResolveId(g, r.m_off, k));
+                const std::optional<uint16_t> id = ResolveId(g, r.m_off, k);
+                const uint32_t idx = KnownIndex(tree, id);
                 if (idx != kNoIndex) {
                     ++candidates;
                     ++resolved;
                     const UiElem* chain[2] = {&cE, &kE};
                     add(k, kE, idx, chain, 2);
+                } else if (IsGameQuestPassive(tree, id)) {
+                    ++candidates;
+                    ++resolved;
                 } else if (GroupLike(kE)) {
                     for (const uint64_t n : g.UiChildren(k)) {
                         const UiElem nE = g.UiRead(n);
@@ -300,8 +309,12 @@ struct TreeReaderImpl {
                             continue;
                         }
                         ++candidates;
-                        const uint32_t idx2 = KnownIndex(tree, ResolveId(g, r.m_off, n));
-                        if (idx2 == kNoIndex) continue;
+                        const std::optional<uint16_t> id2 = ResolveId(g, r.m_off, n);
+                        const uint32_t idx2 = KnownIndex(tree, id2);
+                        if (idx2 == kNoIndex) {
+                            if (IsGameQuestPassive(tree, id2)) ++resolved;
+                            continue;
+                        }
                         ++resolved;
                         const UiElem* chain[3] = {&cE, &kE, &nE};
                         add(n, nE, idx2, chain, 3);

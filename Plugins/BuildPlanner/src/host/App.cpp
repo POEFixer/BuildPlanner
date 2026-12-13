@@ -49,8 +49,6 @@ constexpr int64_t kBuildFileSettleMs = 1500;
 // What may be pasted: a code of a very large build is a few hundred KiB.
 constexpr size_t kMaxImportTextBytes = 24u << 20;
 constexpr size_t kMaxDemoFileBytes = 64u << 10;
-constexpr size_t kTreeListingMaxBytes = 2u << 20;
-constexpr uint32_t kTreeListingTimeoutMs = 20000;
 
 int64_t NowMs() {
     return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
@@ -58,6 +56,21 @@ int64_t NowMs() {
 
 int64_t UnixSeconds() {
     return std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count();
+}
+
+// The game's passives the tree data lacks (GamePassives.h), loaded next to whichever tree is used,
+// bundled or downloaded (job thread, before the tree is published), and attached with
+// PassiveTree::AttachGame. A file that does not load leaves the list empty and adds to `warning`: the
+// character reader then counts quest-reward passives as unknown ids and skips (and counts) their
+// picks as entries of an unknown node; a Pathfinder's alternate attribute pick is refused.
+void AttachGamePassives(PassiveTree& tree, const std::filesystem::path& dataDir, std::string& warning) {
+    std::string err;
+    GamePassives list;
+    const bool loaded = LoadGamePassivesFile(dataDir / L"game_passives.json", list, &err);
+    tree.AttachGame(std::move(list));
+    if (loaded) return;
+    if (!warning.empty()) warning += "; ";
+    warning += err;
 }
 
 // The file's last write time in unix seconds, 0 when it cannot be read.
@@ -86,11 +99,6 @@ std::shared_ptr<GameView> EmptyView() {
     v->gear = std::make_shared<const GearState>();
     v->skills = std::make_shared<const SkillsState>();
     return v;
-}
-
-std::string HttpCause(const HttpResult& r) {
-    if (!r.error.empty()) return r.error;
-    return "HTTP " + std::to_string(r.status);
 }
 
 const char* YesNo(bool v) { return v ? "yes" : "no"; }
@@ -173,6 +181,9 @@ struct App::JobResult {
     int64_t treeFileTime = 0;
     std::string gemError;
     bool bundledAgain = false;                   // LoadData after "Use bundled data"
+    std::string olderDownload;                   // LoadData: the version of a downloaded tree the newer
+                                                 // bundled data replaced ("" = none)
+    TreeDataCheck treeCheck;                     // UpdateTree: the download against the bundled data
     // Import
     ImportResult import;
     // WriteBuildFile / RemoveBuildFile
@@ -602,19 +613,27 @@ void App::PostLoadData(bool removeDownloaded) {
         if (removeDownloaded && !RemoveFile(configDir / L"tree.json", &err))
             r.warning = "the downloaded tree data was not removed: " + err;
         auto tree = std::make_shared<PassiveTree>();
-        if (downloaded && LoadTreeFile(configDir / L"tree.json", *tree, &err, downloadedVersion)) {
+        auto bundled = std::make_shared<PassiveTree>();
+        std::string bundledErr;
+        const bool bundledOk = LoadTreeFile(dataDir / L"tree.json", *bundled, &bundledErr);
+        if (downloaded && LoadTreeFile(configDir / L"tree.json", *tree, &err, downloadedVersion) &&
+            (!bundledOk || DownloadedTreeWins(tree->treeVersion, bundled->treeVersion))) {
             r.treeFrom = "downloaded";
             r.treeFileTime = FileUnixSeconds(configDir / L"tree.json");
         } else {
-            if (downloaded) r.warning = "the downloaded tree data could not be loaded (" + err + "): the bundled data is used";
-            tree = std::make_shared<PassiveTree>();
-            if (LoadTreeFile(dataDir / L"tree.json", *tree, &err)) {
+            // A download of an OLDER version than the bundled data (made under an earlier release) gives
+            // way to it; the file stays until the next update or "Use bundled data".
+            if (downloaded && !tree->Empty()) r.olderDownload = tree->treeVersion.empty() ? std::string("?") : tree->treeVersion;
+            else if (downloaded) r.warning = "the downloaded tree data could not be loaded (" + err + "): the bundled data is used";
+            if (bundledOk) {
+                tree = std::move(bundled);
                 r.treeFrom = "bundled";
             } else {
-                r.error = "tree data: " + err;
+                r.error = "tree data: " + bundledErr;
                 tree.reset();
             }
         }
+        if (tree) AttachGamePassives(*tree, dataDir, r.warning);
         r.tree = std::move(tree);
         auto gems = std::make_shared<GemData>();
         if (LoadGemFile(dataDir / L"gems.json", *gems, &err)) r.gems = std::move(gems);
@@ -635,20 +654,23 @@ bool App::StartImport(std::string text) {
         return false;
     }
     const std::shared_ptr<const GemData> gems = m_gems;
+    // The tree data in use (immutable): a Mobalytics build resolves its class, ascendancy and choice
+    // passives through it (Mobalytics.h).
+    const std::shared_ptr<const PassiveTree> tree = m_tree;
     const std::atomic<bool>* cancel = &m_shared->cancel;   // lives until Stop() has joined the job thread
     const bool offline = m_demo;                           // a demo never uses the network
-    const bool posted = PostJob(JobKind::Import, [text = std::move(text), gems, cancel, offline]() {
+    const bool posted = PostJob(JobKind::Import, [text = std::move(text), gems, tree, cancel, offline]() {
         JobResult r;
         r.kind = JobKind::Import;
-        const HttpGetFn http = [offline](const std::string& url, size_t maxBytes, uint32_t timeoutMs, const std::atomic<bool>* c) {
+        const HttpFn http = [offline](const HttpRequest& req, size_t maxBytes, uint32_t timeoutMs, const std::atomic<bool>* c) {
             if (offline) {
                 HttpResult none;
                 none.error = "the demo mode does not download";
                 return none;
             }
-            return HttpGet(url, maxBytes, timeoutMs, c, kImportHosts);
+            return HttpSend(req, maxBytes, timeoutMs, c, kImportHosts);
         };
-        r.import = ImportFromText(text, cancel, http, gems.get());
+        r.import = ImportFromText(text, cancel, http, gems.get(), tree.get());
         return r;
     });
     if (!posted) return false;
@@ -674,35 +696,20 @@ bool App::UpdateTreeData() {
         note.detail = "the demo mode does not download";
         return false;
     }
-    const std::filesystem::path configDir = m_configDir;
+    const std::filesystem::path configDir = m_configDir, dataDir = m_dataDir;
     const std::atomic<bool>* cancel = &m_shared->cancel;
-    const bool posted = PostJob(JobKind::UpdateTree, [configDir, cancel]() {
+    const bool posted = PostJob(JobKind::UpdateTree, [configDir, dataDir, cancel]() {
         JobResult r;
         r.kind = JobKind::UpdateTree;
-        // 1. Which version folder is the newest (the GitHub listing of Path of Building's TreeData).
-        const HttpResult listing = HttpGet(TreeListingUrl(), kTreeListingMaxBytes, kTreeListingTimeoutMs, cancel, kTreeUpdateHosts);
-        if (!listing.Ok()) {
-            r.cancelled = listing.error == "cancelled";
-            r.error = "the list of tree versions could not be downloaded: " + HttpCause(listing);
-            return r;
-        }
-        const std::string version = NewestTreeVersion(listing.body);
-        if (version.empty()) {
-            r.error = "the list of tree versions names no version";
-            return r;
-        }
-        // 2. That folder's tree.json.
-        const HttpResult file = HttpGet(TreeFileUrl(version), kTreeDownloadMaxBytes, kTreeDownloadTimeoutMs, cancel, kTreeUpdateHosts);
-        if (!file.Ok()) {
-            r.cancelled = file.error == "cancelled";
-            r.error = "the tree data of version " + version + " could not be downloaded: " + HttpCause(file);
-            return r;
-        }
-        // 3. It must load before it replaces anything.
-        auto tree = std::make_shared<PassiveTree>();
-        std::string err;
-        if (!ParseTree(file.body, *tree, &err, version)) {
-            r.error = "the downloaded tree data of version " + version + " is not usable: " + err;
+        // The listing, the newest version's tree.json or (from 1_0 on) its tree.lua in the JSON form,
+        // parsed before it replaces anything (TreeData.h DownloadNewestTree).
+        const HttpFn http = [](const HttpRequest& req, size_t maxBytes, uint32_t timeoutMs, const std::atomic<bool>* c) {
+            return HttpSend(req, maxBytes, timeoutMs, c, kTreeUpdateHosts);
+        };
+        TreeDownload d = DownloadNewestTree(http, cancel);
+        if (!d.ok) {
+            r.cancelled = d.cancelled;
+            r.error = d.error.empty() ? std::string("the tree data could not be downloaded") : d.error;
             return r;
         }
         if (cancel->load()) {
@@ -710,14 +717,36 @@ bool App::UpdateTreeData() {
             r.error = "cancelled";
             return r;
         }
-        if (!WriteFileAtomic(configDir / L"tree.json", file.body, &err)) {
+        // Checked against the data the plugin brings BEFORE anything is replaced (TreeData.h
+        // CheckDownloadedTree): a download that loses the options of passives that hold a pick is not
+        // used; one whose new choice options the game list cannot name is used and said.
+        AttachGamePassives(d.tree, dataDir, r.warning);
+        std::string err;
+        PassiveTree bundled;
+        if (LoadTreeFile(dataDir / L"tree.json", bundled, &err)) {
+            r.treeCheck = CheckDownloadedTree(d.tree, bundled);
+            if (r.treeCheck.lostChoices > 0) {
+                r.error = "the downloaded tree data of version " + d.version + " has no options for " +
+                          std::to_string(r.treeCheck.lostChoices) + " passives that hold a choice in the bundled data: not used";
+                return r;
+            }
+        } else {
+            r.warning += (r.warning.empty() ? "" : "; ") + std::string("the bundled tree data could not be read to check the download: ") + err;
+        }
+        if (cancel->load()) {
+            r.cancelled = true;
+            r.error = "cancelled";
+            return r;
+        }
+        // Saved in the JSON form: the loader stays JSON-only.
+        if (!WriteFileAtomic(configDir / L"tree.json", d.jsonText, &err)) {
             r.error = "the tree data could not be saved: " + err;
             return r;
         }
-        r.treeVersion = version;
+        r.treeVersion = d.version;
         r.treeFrom = "downloaded";
         r.treeFileTime = UnixSeconds();
-        r.tree = std::move(tree);
+        r.tree = std::make_shared<const PassiveTree>(std::move(d.tree));
         return r;
     });
     if (!posted) return false;
@@ -960,6 +989,12 @@ void App::ApplyLoadData(JobResult& r) {
     } else if (r.bundledAgain) {
         note.tone = JobNote::Tone::Ok;
         note.text = Tr("tree_bundled_ok");
+    } else if (!r.olderDownload.empty() && m_tree) {
+        // Said once: the settings now name the bundled data, so the next start loads it without a word.
+        note.tone = JobNote::Tone::Ok;
+        note.text = TrF("tree_download_older", {{"old", r.olderDownload}, {"version", m_tree->treeVersion}});
+        LogInfo("the downloaded tree data of version " + r.olderDownload + " is older than the bundled data of version " +
+                m_tree->treeVersion + ": the bundled data is used");
     }
     PublishTree();
 }
@@ -976,7 +1011,9 @@ void App::ApplyUpdateTree(JobResult& r) {
         }
         const std::string cause = r.error.empty() ? std::string("no tree data came back") : r.error;
         note.tone = JobNote::Tone::Error;
-        note.text = TrF("tree_update_failed", {{"detail", cause}});
+        // A download that would lose choices is no network problem: its own sentence and advice.
+        note.text = r.treeCheck.lostChoices > 0 ? TrF("tree_update_lacks_choices", {{"n", std::to_string(r.treeCheck.lostChoices)}})
+                                                : TrF("tree_update_failed", {{"detail", cause}});
         note.detail = cause;
         LogProblem("tree update: " + cause);
         return;
@@ -995,6 +1032,12 @@ void App::ApplyUpdateTree(JobResult& r) {
     m_treeInfo.fileTime = r.treeFileTime;
     note.tone = JobNote::Tone::Ok;
     note.text = TrF("tree_update_ok", {{"version", m_tree->treeVersion}, {"nodes", std::to_string(m_tree->nodes.size())}});
+    if (r.treeCheck.unnamedOptions > 0) {
+        // New choice passives the game list cannot name: said, never silent (a Mobalytics pick on one is dropped).
+        note.text += " " + TrF("tree_update_new_options", {{"n", std::to_string(r.treeCheck.unnamedOptions)}});
+        note.detail = std::to_string(r.treeCheck.unnamedOptions) + " options of choice passives have no game Id in data/game_passives.json";
+        LogInfo("tree update: " + note.detail);
+    }
     LogInfo("tree data updated to version " + m_tree->treeVersion);
     PublishTree();
     KickReaders();
@@ -1170,6 +1213,7 @@ void App::RebuildDerived() {
         if (c.valid) {
             in.allocated = c.allocated;
             in.allocatedAttrs = c.attributes;
+            in.allocatedVariants = c.variants;
         }
         m_plan.charKnown = c.valid;
         m_plan.className = in.className;
@@ -1410,6 +1454,17 @@ std::string App::DiagnosticsText() const {
         line("tree data", m_treeInfo.loading ? "loading" : "not loaded");
     }
     if (!m_treeInfo.error.empty()) line("tree data error", m_treeInfo.error);
+    if (m_tree) {
+        const GamePassives& gp = m_tree->game;
+        size_t options = 0;
+        for (const QuestPassive& q : gp.quest) options += q.options.size();
+        line("game passives", gp.Empty() ? std::string("not loaded")
+                                         : num(static_cast<long long>(gp.quest.size())) + " quest-reward passives (" +
+                                               num(static_cast<long long>(options)) + " options), " +
+                                               num(static_cast<long long>(gp.attributeAlternates.size())) + " attribute alternates, " +
+                                               num(static_cast<long long>(gp.choiceOptions.size())) + " choice options, game " +
+                                               (gp.gameVersion.empty() ? "?" : gp.gameVersion));
+    }
     line("gem data", m_gems ? num(static_cast<long long>(m_gems->Size())) + " gems" : std::string("not loaded"));
 
     // The four readers.
@@ -1425,11 +1480,23 @@ std::string App::DiagnosticsText() const {
                           ", class " + (c.className.empty() ? "?" : c.className) + ", ascendancy " +
                           (c.ascendancy.empty() ? "-" : c.ascendancy) + ", allocated " + num(static_cast<long long>(c.allocated.size())) +
                           " (main " + num(c.mainAllocated) + ", ascendancy " + num(c.ascAllocated) + ", set I " + num(c.set1Count) +
-                          ", set II " + num(c.set2Count) + "), free " + num(c.freePoints) + " / set " + num(c.freeSet1) + " " +
-                          num(c.freeSet2) + " / ascendancy " + num(c.freeAscPoints) + ", quest points " + num(c.questPoints) +
+                          ", set II " + num(c.set2Count) + ", set III " + num(c.set3Count) + ", expansion " +
+                          num(c.expansionCount) + "), free " + num(c.freePoints) +
+                          " / set " + num(c.freeSet1) + " " + num(c.freeSet2) + " " + num(c.freeSet3) + " / ascendancy " +
+                          num(c.freeAscPoints) + ", quest points " + num(c.questPoints) +
                           ", points from passives " + num(c.pointsFromPassives) + ", set points " + num(c.weaponSetPoints) +
                           ", ascendancy points " + num(c.ascPointsTotal) + ", unknown ids " + num(c.unknownIds) + ", via scan " + YesNo(c.psdViaScan || c.objectViaScan) +
                           ", tree cross-check " + (c.uiChecked ? num(c.uiDiffers) + " differ" : std::string("not run")));
+    line("character choices", "attributes " + num(static_cast<long long>(c.attributes.size())) + ", other picks " +
+                                  num(static_cast<long long>(c.variants.size())) + ", store entries " + num(c.variantEntries) +
+                                  " (node unknown " + num(c.variantsUnknown) + ", not allocated " + num(c.variantsStale) +
+                                  "), quest-reward passives " + num(static_cast<long long>(c.questPassives.size())) +
+                                  " (game counter " + (c.questCounter >= 0 ? num(c.questCounter) : std::string("not read")) +
+                                  ", in the granted list " + num(c.questGranted) + "), granted ids unknown " +
+                                  num(c.grantedUnknown) + ", class byte " +
+                                  (c.classByte >= 0 ? OffsetHex(static_cast<uint32_t>(c.classByte)) : std::string("not read")) +
+                                  ", field shift " + (c.fieldShift < 0 ? "-" + OffsetHex(static_cast<uint32_t>(-c.fieldShift))
+                                                                       : OffsetHex(static_cast<uint32_t>(c.fieldShift))));
     const GearState& g = *v.gear;
     line("equipment", std::string("found ") + YesNo(g.found) + ", problem " + Name(g.problem) + ", inventory open " +
                           YesNo(g.panelOpen) + ", slots bound " + num(g.boundSlots) + ", items known " + YesNo(g.itemsKnown));
@@ -1464,7 +1531,7 @@ std::string App::DiagnosticsText() const {
     if (m_plan.valid) {
         const ::bp::Plan& p = m_plan.plan;   // App::Plan() hides the type here
         line("plan", "take " + num(p.missing) + ", refund " + num(p.wrong) + ", adjust " + num(p.adjust) + ", ok " + num(p.ok) +
-                         ", ascendancy take " + num(p.ascMissing) + " refund " + num(p.ascWrong) + ", unreachable " +
+                         ", ascendancy take " + num(p.ascMissing) + " refund " + num(p.ascWrong) + " adjust " + num(p.ascAdjust) + ", unreachable " +
                          num(p.unreachable) + ", unknown build ids " + num(static_cast<long long>(p.unknownTarget.size())) +
                          ", unknown character ids " + num(static_cast<long long>(p.unknownAllocated.size())) + ", against the character " +
                          YesNo(m_plan.charKnown) + ", class differs " + YesNo(m_plan.classDiffers) + ", build tree older " +

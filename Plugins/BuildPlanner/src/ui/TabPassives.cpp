@@ -39,6 +39,7 @@ const char* SetText(WeaponSet s) {
     switch (s) {
     case WeaponSet::One: return Tr("wset_one");
     case WeaponSet::Two: return Tr("wset_two");
+    case WeaponSet::Three: return Tr("wset_three");
     case WeaponSet::None: break;
     }
     return Tr("wset_none");
@@ -99,7 +100,7 @@ void PlanCard(App& app, const ActiveView& a, const PlanView& plan) {
     const float right = theme::LineRight();
     CountPill(I18n::Key("passives_take"), p.missing + p.ascMissing, sui::GoodColor(), right, true);
     CountPill(I18n::Key("passives_refund"), p.wrong + p.ascWrong, sui::BadColor(), right, false);
-    CountPill(I18n::Key("passives_adjust"), p.adjust, sui::WarnColor(), right, false);
+    CountPill(I18n::Key("passives_adjust"), p.adjust + p.ascAdjust, sui::WarnColor(), right, false);
     CountPill(I18n::Key("passives_done"), p.ok + p.ascOk, sui::DimColor(), right, false);
 
     if (c.valid) {
@@ -247,9 +248,20 @@ void ChipFlow(const std::vector<std::string>& texts, ImU32 color) {
     }
 }
 
+// What the character took on a passive whose effect it picks, in the change column's words: the
+// attribute, else the name of its other pick (a Pathfinder alternate on an attribute node, a variant
+// choice), else "no attribute".
+std::string HaveText(const Node& n, const PassiveTree& tree, Attr have, uint16_t haveVariant) {
+    if (have != Attr::None) return AttrText(have);
+    if (const VariantChoice* c = n.ChoiceById(haveVariant)) return c->name;
+    if (const GameOption* alt = tree.game.AttributeAlternate(haveVariant)) return alt->name;
+    return AttrText(Attr::None);
+}
+
 void ChangesCard(const PlanView& plan, const PassiveTree& tree) {
     const Plan& p = plan.plan;
-    if (p.wrong + p.ascWrong + p.adjust == 0) return;
+    const int adjust = p.adjust + p.ascAdjust;
+    if (p.wrong + p.ascWrong + adjust == 0) return;
     ImGui::Spacing();
     const sui::Card card("##bp_changes");
     PluginUi::Heading(ICON_FA_ROTATE_LEFT, Tr("passives_changes_title"), Tr("passives_changes_help"));
@@ -278,9 +290,9 @@ void ChangesCard(const PlanView& plan, const PassiveTree& tree) {
     }
 
     // Adjustments: the passive and what to change on it.
-    if (p.adjust > 0) {
+    if (adjust > 0) {
         if (p.wrong + p.ascWrong > 0) ImGui::Spacing();
-        sui::Caption(TrF("passives_adjust_list", {{"n", Num(p.adjust)}}).c_str());
+        sui::Caption(TrF("passives_adjust_list", {{"n", Num(adjust)}}).c_str());
         if (const sui::Table table{"##bpAdjust", 2, sui::kTableFlags}) {
             ImGui::TableSetupColumn(TrId("passives_col_passive"), ImGuiTableColumnFlags_WidthStretch, 1.0f);
             ImGui::TableSetupColumn(TrId("passives_col_change"), ImGuiTableColumnFlags_WidthStretch, 1.6f);
@@ -296,8 +308,18 @@ void ChangesCard(const PlanView& plan, const PassiveTree& tree) {
                 ImGui::TableSetColumnIndex(1);
                 const uint8_t bits = i < p.adjustBits.size() ? p.adjustBits[i] : 0;
                 std::string change;
+                const uint16_t haveVariant = i < p.haveVariant.size() ? p.haveVariant[i] : 0;
                 if ((bits & kAdjustAttribute) && i < p.wantAttr.size() && i < p.haveAttr.size())
-                    change = TrF("passives_change_attr", {{"want", AttrText(p.wantAttr[i])}, {"have", AttrText(p.haveAttr[i])}});
+                    change = TrF("passives_change_attr",
+                                 {{"want", AttrText(p.wantAttr[i])}, {"have", HaveText(n, tree, p.haveAttr[i], haveVariant)}});
+                if ((bits & kAdjustVariant) && i < p.wantVariant.size()) {
+                    const VariantChoice* want = n.ChoiceById(p.wantVariant[i]);
+                    const VariantChoice* have = n.ChoiceById(haveVariant);
+                    if (want && have) {
+                        if (!change.empty()) change += "; ";
+                        change += TrF("passives_change_variant", {{"want", want->name}, {"have", have->name}});
+                    }
+                }
                 if ((bits & kAdjustWeaponSet) && i < p.wantSet.size() && i < p.haveSet.size()) {
                     if (!change.empty()) change += "; ";
                     change += TrF("passives_change_set", {{"want", SetText(p.wantSet[i])}, {"have", SetText(p.haveSet[i])}});
@@ -305,8 +327,8 @@ void ChangesCard(const PlanView& plan, const PassiveTree& tree) {
                 sui::Wrapped(change, sui::WarnColor());
             }
         }
-        if (static_cast<size_t>(p.adjust) > kMaxAdjustRows)
-            PluginUi::Hint(TrF("common_and_more", {{"n", Num(p.adjust - static_cast<int>(kMaxAdjustRows))}}).c_str());
+        if (static_cast<size_t>(adjust) > kMaxAdjustRows)
+            PluginUi::Hint(TrF("common_and_more", {{"n", Num(adjust - static_cast<int>(kMaxAdjustRows))}}).c_str());
     }
 }
 

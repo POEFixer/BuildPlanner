@@ -1,8 +1,8 @@
 #pragma once
 // BuildPlanner - Path of Building import
 // PobImport.h - turns what the user pastes into a build: a Path of Building (PoE2)
-// export code, raw PoB XML, or a link to a build site. Pure except ImportFromText, which may download
-// through the HttpGetFn it is given. No SDK. Nothing here throws.
+// export code, raw PoB XML, or a link to a build site (a Mobalytics build: Mobalytics.h). Pure except
+// ImportFromText, which may download through the HttpFn it is given. No SDK. Nothing here throws.
 //
 // Formats (real builds in tests/fixtures/builds):
 //   PoB code  = base64(zlib(XML)) with '-' '_' for '+' '/', padding optional, whitespace ignored.
@@ -10,10 +10,15 @@
 //   PoB XML   = root <PathOfBuilding2> (<PathOfBuilding> accepted, except a Path of Exile 1 build: that
 //               root with every tree on a version whose major number is 2 or more, "3_25", is refused
 //               with a Parse error that says so): <Build>, <Tree>/<Spec> with the
-//               PoE2 children WeaponSet1/2, Overrides/AttributeOverride, Sockets, Notes, <Skills>/
-//               <SkillSet>/<Skill>/<Gem>, <Items>/<Item>/<ItemSet>/<Slot>; legacy layouts (a <Skill>
-//               directly under <Skills>, a <Slot> directly under <Items>). The literal "nil" is an
-//               absent value. A Spec without `nodes` falls back to its <URL> tree link.
+//               PoE2 children WeaponSet1/2, Overrides/AttributeOverride, Overrides/VariantOverride
+//               (1.0: the pick on a variant-choice passive, BuildSpec::variants; malformed ones are
+//               dropped with a warning), Sockets, Notes, <Skills>/<SkillSet>/<Skill>/<Gem>,
+//               <Items>/<Item>/<ItemSet>/<Slot>; legacy layouts (a <Skill> directly under <Skills>, a
+//               <Slot> directly under <Items>). The literal "nil" is an absent value. A Spec without
+//               `nodes` falls back to its <URL> tree link. Not read and no error: an AttributeOverride's
+//               <other id dn> children (attribute choices of another kind). Slots the game has no
+//               equipment slot for in this plugin (1.0's "Weapon 1 Set 3", "Weapon 2 Set 3",
+//               "Prospero's Coin 1/2", jewels, limbs) are kept only with an item, under PoB's name.
 //   Links     = the table at ClassifyInput.
 //
 // Class and ascendancy of a <Spec>. BuildSpec::classId is the tree data's integerId and
@@ -21,12 +26,14 @@
 //   - `classInternalId` / `ascendancyInternalId` win when present (and are not "nil").
 //   - else legacy `classId`: for treeVersion 0_1..0_3 through Path of Building's legacyClassIdMap
 //     (0_1 {0=2,1=6,2=9,3=1,4=7,5=10}; 0_2 and 0_3 {0=2,1=8,2=6,3=9,4=1,5=7,6=10}); from 0_4 on it IS
-//     the integerId. ClassIdFromLegacy.
+//     the integerId, known when that version's list has the class (1_0 adds Duelist 3 and Shadow 4;
+//     a version newer than the table takes any 1..255). ClassIdFromLegacy.
 //   - else legacy `ascendClassId` (1-based index into the class's ascendancy list of THAT tree
-//     version, 0 = none): the lists differ per version (Monk1 and Huntress2 exist only from 0_5), and
-//     only the 0_5 tree ships with the plugin, so PobImport.cpp embeds the internalId lists of
-//     0_1..0_5 per class (taken from Path of Building's src/TreeData/<version>/tree.json "classes").
-//     AscendancyIdFromLegacy. An unknown version uses the newest list.
+//     version, 0 = none): the lists differ per version (Monk1 and Huntress2 exist only from 0_5,
+//     Duelist1/2 and Shadow1/2 from 1_0), and only the newest tree ships with the plugin, so
+//     PobImport.cpp embeds the internalId lists of 0_1..1_0 per class (taken from Path of Building's
+//     src/TreeData/<version>/tree.json or tree.lua "classes"). AscendancyIdFromLegacy. An unknown
+//     version uses the newest list.
 //   - a missing treeVersion is "0_1" (Path of Building's default).
 //
 // Skill groups: a <Skill removed="true"> (a granted group the author hid) is dropped. `enabled` is
@@ -36,8 +43,8 @@
 // The main skill: Path of Building's `mainActiveSkill` (1-based, absent or below 1 = 1) indexes the
 // group's list of ACTIVE SKILLS, not of gems (Modules/CalcSetup.lua, the group's displaySkillList):
 // every ENABLED gem adds, in gem order, one entry per active skill it grants (GemInfo::activeSkills:
-// Galvanic Shards adds two, Apocalypse four, most supports none, a support with a triggered skill such
-// as Living Lightning one; a gem the table does not know adds one unless it is a support); a disabled
+// Galvanic Shards adds two, Apocalypse four, most supports none, a support with skills of its own such
+// as Living Lightning I four in 1.0; a gem the table does not know adds one unless it is a support); a disabled
 // gem adds none. PobImport stores the gem that owns that entry as BuildSkillGroup::mainActive, its
 // index among ALL the group's non-support gems (Types.h). A value past the list names its last entry
 // (Path of Building clamps it so). When the entry belongs to a support gem, or the list is empty, the
@@ -56,7 +63,8 @@
 
 namespace bp {
 
-class GemData;   // GemData.h
+class GemData;        // GemData.h
+struct PassiveTree;   // TreeData.h
 
 enum class InputKind : uint8_t {
     Empty = 0,
@@ -73,30 +81,42 @@ enum class InputKind : uint8_t {
                          // (index-state for the snapshot name, then the character; pathOfBuildingExport)
     MaxrollGuide,        // maxroll.gg/poe2/build-guides/... or /poe2/planner/...: NOT importable; the
                          // UI tells the user to paste the guide's Path of Building link instead
+    // Mobalytics (Mobalytics.h): two POSTs of its GraphQL endpoint (kMobalyticsApiUrl = fetchUrl).
+    MobalyticsFeatured,  // mobalytics.gg/poe-2/builds/<slug>                      (a featured guide)
+    MobalyticsById,      // mobalytics.gg/poe-2/profile/<author>/builds/<uuid>     (a community build)
+    MobalyticsBySlug,    // mobalytics.gg/poe-2/profile/<author>/builds/<slug>     (a community build by name)
+    MobalyticsNotBuild,  // any other mobalytics.gg/poe-2/... page (a guide, the planner, a list, a
+                         // profile): NOT importable; the UI asks for a build's address
+    MobalyticsPoe1,      // mobalytics.gg/poe/...: a Path of Exile 1 page; NOT importable
     Unknown
 };
 
 struct Classified {
     InputKind kind = InputKind::Unknown;
-    // The URL to GET for the five *Link kinds that hold a code ("" otherwise). Always https.
+    // The URL to fetch for the five *Link kinds that hold a code and the three Mobalytics build kinds
+    // (its API endpoint); "" otherwise. Always https on a host of kImportHosts.
     std::string fetchUrl;
     // PoeNinjaCharacter only: the path parts, percent-decoded, as pasted.
     std::string league, account, character;
+    // The Mobalytics build kinds: the build's slug or uuid (uuid in lower case), and for
+    // MobalyticsBySlug its author's profile name ("" otherwise).
+    std::string docId, author;
 };
 
 // Classifies trimmed input (a UTF-8 BOM is ignored). A known link in angle brackets ("<https://pobb.in/x>",
 // as Discord writes links) is that link. Order: '<' first -> PobXml; a link when the text is at most
 // 16 KiB, has no whitespace or control characters and names a known host (http://, https:// or no
-// scheme; "www." optional; query and fragment dropped; ids and user names [A-Za-z0-9_-]{1,64}); at
-// least 64 base64url characters -> PobCode; else Unknown. Path keywords are case-sensitive.
+// scheme; "www." optional; query and fragment dropped; ids and user names [A-Za-z0-9_-]{1,64}; a
+// Mobalytics build slug [a-z0-9-]{1,128}, a uuid 8-4-4-4-12 hex digits); at least 64 base64url
+// characters -> PobCode; else Unknown. Path keywords are case-sensitive.
 Classified ClassifyInput(std::string_view text);
 
-// true for the kinds an import can start from by itself: a code, XML, a *Link kind or a poe.ninja
-// character page. The Builds tab starts the import on a paste when this is true.
+// true for the kinds an import can start from by itself: a code, XML, a *Link kind, a poe.ninja
+// character page or a Mobalytics build. The Builds tab starts the import on a paste when this is true.
 bool StartsImport(InputKind kind);
 
-// The hosts the import may contact (lower case). The App binds HttpGet to this list.
-inline constexpr std::string_view kImportHosts[] = {"pobb.in", "poe.ninja", "maxroll.gg", "poe2db.tw", "pastebin.com"};
+// The hosts the import may contact (lower case). The App binds HttpSend to this list.
+inline constexpr std::string_view kImportHosts[] = {"pobb.in", "poe.ninja", "maxroll.gg", "poe2db.tw", "pastebin.com", "mobalytics.gg"};
 
 inline constexpr size_t kImportMaxBytes = 8u << 20;    // one download
 inline constexpr uint32_t kImportTimeoutMs = 15000;
@@ -140,7 +160,16 @@ enum class ImportProblem : uint8_t {
     Decode,          // not a complete Path of Building code
     Parse,           // the XML could not be read
     NoSpecs,         // the build has no passive tree
-    Cancelled        // the user cancelled
+    Cancelled,       // the user cancelled
+    // A Mobalytics link (Mobalytics.h "Failure is closed"):
+    MobalyticsPoe1,        // a Path of Exile 1 page: ask for a Path of Exile 2 build
+    MobalyticsNotBuild,    // a page that is no build: ask for a build's address or a Path of Building code
+    MobalyticsNotFound,    // no build at this address (removed, renamed, an incomplete link)
+    MobalyticsPrivate,     // a private build or a draft only its author sees
+    MobalyticsFormat,      // an answer this plugin cannot read (Mobalytics changed it, or asks for a browser check)
+    MobalyticsDownload,    // Mobalytics could not be reached (`detail` has the cause)
+    MobalyticsNoVariants,  // no variant of the build has passive points
+    MobalyticsBusy         // Mobalytics limits the requests (HTTP 429): wait and import again
 };
 
 struct ImportResult {
@@ -155,10 +184,12 @@ struct ImportResult {
     std::vector<std::string> warnings;    // English; caps applied, ids dropped (ok may still be true)
 };
 
-// The whole import: classify -> download when it is a link -> decode -> parse. `http` performs the
-// downloads (never called for a code or XML; at most twice for a poe.ninja character); it must honour
-// `cancel`. A set `cancel` gives Cancelled. `gems` may be null.
-ImportResult ImportFromText(std::string_view text, const std::atomic<bool>* cancel, const HttpGetFn& http,
-                            const GemData* gems = nullptr);
+// The whole import: classify -> download when it is a link -> decode -> parse (a Mobalytics build:
+// ImportMobalytics, Mobalytics.h). `http` performs the downloads (never called for a code or XML; at
+// most twice for a poe.ninja character or a Mobalytics build); it must honour `cancel`. A set `cancel`
+// gives Cancelled. `gems` and `tree` may be null; only a Mobalytics build uses `tree` (its class,
+// ascendancy and choice passives are resolved through it). A failed import has an empty `build`.
+ImportResult ImportFromText(std::string_view text, const std::atomic<bool>* cancel, const HttpFn& http,
+                            const GemData* gems = nullptr, const PassiveTree* tree = nullptr);
 
 } // namespace bp

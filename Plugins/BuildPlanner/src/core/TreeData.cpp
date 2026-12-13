@@ -14,8 +14,11 @@
 //    no radius and draws a straight line).
 //  - An attribute option's attribute comes from its name ("Strength" / "Dexterity" / "Intelligence"),
 //    else from its position (PoB's override order).
-//  - An AscendancyInfo::nodesName is the ascendancy's own name when nodes carry it, else the
-//    Node::ascendancy of the first node holding a variant keyed by that name ("Abyssal Lich" -> "Lich").
+//  - An AscendancyInfo::nodesName is the ascendancy's own name when nodes carry it, else its "replace"
+//    when nodes carry that, else the Node::ascendancy of the first node holding a variant keyed by that
+//    name ("Abyssal Lich" -> "Lich").
+//  - A variant node's options keep the data's order; an option without a usable effectId, or with one the
+//    node already lists, is skipped. An effectId that two variant nodes list maps to the first in id order.
 #include "TreeData.h"
 
 #include <algorithm>
@@ -27,6 +30,7 @@
 #include <nlohmann/json.hpp>
 
 #include "JsonFile.h"
+#include "LuaData.h"
 
 namespace bp {
 namespace {
@@ -35,13 +39,14 @@ using json = nlohmann::json;
 
 constexpr double kPi = 3.14159265358979323846;
 
-// Caps on what a file may hold (the 0_5 data: 4914 nodes, 1623 groups, at most 13 links per node,
-// 10 orbits, 8 classes of at most 4 ascendancies).
+// Caps on what a file may hold (the 1_0 data: 5422 nodes, 2046 groups, 10 orbits, 10 classes of at
+// most 4 ascendancies, at most 5 options on a variant node; 0_5: 4914 nodes, 1623 groups).
 constexpr size_t kMaxTreeNodes = 65536;
 constexpr size_t kMaxTreeGroups = 65536;
 constexpr size_t kMaxNodeLinks = 128;
 constexpr size_t kMaxNodeStats = 32;
 constexpr size_t kMaxNodeVariants = 16;
+constexpr size_t kMaxVariantChoices = 16;
 constexpr size_t kMaxUnlockNodes = 32;
 constexpr size_t kMaxClassStarts = 8;
 constexpr size_t kMaxTreeClasses = 64;
@@ -53,7 +58,6 @@ constexpr size_t kMaxIdBytes = 128;      // stringId, internalId, version string
 constexpr size_t kMaxTextBytes = 256;    // names, class / ascendancy names
 constexpr size_t kMaxStatBytes = 1024;   // one stat line
 constexpr size_t kMaxMetaBytes = 1024;   // bp_meta texts
-constexpr size_t kMaxTreeFileBytes = 64u << 20;
 constexpr size_t kMinTreeNodes = 1000;
 constexpr size_t kMinTreeClasses = 6;
 
@@ -164,6 +168,8 @@ struct RawNode {
     int64_t groupKey = -1;
     std::vector<std::pair<int64_t, int64_t>> connections;   // (id, orbit)
     std::vector<int64_t> unlockIds;
+    int64_t requiredNodeId = -1;    // "variantRequirement": nodeId (-1 = none)
+    int64_t requiredEffect = 0;     // its effectId; 0 = any pick, -1 = present but unusable
 };
 
 bool ReadNode(const json& o, int64_t keyId, RawNode& r) {
@@ -184,6 +190,7 @@ bool ReadNode(const json& o, int64_t keyId, RawNode& r) {
     if (Flag(o, "isMultipleChoice")) n.flags |= kNodeMultipleChoice;
     if (Flag(o, "isMultipleChoiceOption")) n.flags |= kNodeMultipleChoiceOption;
     if (Flag(o, "isFreeAllocate")) n.flags |= kNodeFreeAllocate;
+    if (Flag(o, "isMultipleChoiceVariant")) n.flags |= kNodeVariantChoice;
     Strings(o, "classesStart", n.classesStart, kMaxClassStarts, kMaxTextBytes);
     if (!n.classesStart.empty()) n.flags |= kNodeClassStart;
     Strings(o, "stats", n.stats, kMaxNodeStats, kMaxStatBytes);
@@ -242,6 +249,19 @@ bool ReadNode(const json& o, int64_t keyId, RawNode& r) {
         std::sort(n.variants.begin(), n.variants.end(),
                   [](const NodeVariant& a, const NodeVariant& b) { return a.key < b.key; });
     }
+    if (n.Is(kNodeVariantChoice) && opts != o.end() && opts->is_array()) {
+        for (const json& op : *opts) {
+            if (n.choices.size() >= kMaxVariantChoices) break;
+            int64_t id = -1;
+            if (!op.is_object() || !Int(op, "effectId", id) || id <= 0 || id > 0xFFFF) continue;
+            if (n.ChoiceById(static_cast<uint16_t>(id))) continue;
+            VariantChoice c;
+            c.effectId = static_cast<uint16_t>(id);
+            c.name = Str(op, "name", kMaxTextBytes);
+            Strings(op, "stats", c.stats, kMaxNodeStats, kMaxStatBytes);
+            n.choices.push_back(std::move(c));
+        }
+    }
     if (const auto u = o.find("unlockConstraint"); u != o.end() && u->is_object()) {
         n.flags |= kNodeConstrained;
         if (const auto un = u->find("nodes"); un != u->end() && un->is_array())
@@ -250,6 +270,15 @@ bool ReadNode(const json& o, int64_t keyId, RawNode& r) {
                 int64_t id = -1;
                 if (AsInt(e, id) && id >= 0 && id <= 0xFFFF) r.unlockIds.push_back(id);
             }
+    }
+    if (const auto vr = o.find("variantRequirement"); vr != o.end() && vr->is_object()) {
+        int64_t id = -1;
+        if (Int(*vr, "nodeId", id) && id >= 0 && id <= 0xFFFF) {
+            r.requiredNodeId = id;
+            int64_t effect = 0;
+            if (vr->contains("effectId") && (!Int(*vr, "effectId", effect) || effect <= 0 || effect > 0xFFFF)) effect = -1;
+            r.requiredEffect = effect;
+        }
     }
     return true;
 }
@@ -299,12 +328,14 @@ bool ParseTreeImpl(std::string_view text, PassiveTree& out, std::string* error, 
         }
     }
 
-    // classes
+    // classes; replaceOf[class][ascendancy] = the ascendancy's "replace" (the one whose nodes it takes over)
+    std::vector<std::vector<std::string>> replaceOf;
     if (const auto c = d.find("classes"); c != d.end() && c->is_array()) {
         for (const json& cl : *c) {
             if (t.classes.size() >= kMaxTreeClasses) break;
             if (!cl.is_object()) continue;
             ClassInfo ci;
+            std::vector<std::string> replaces;
             ci.name = Str(cl, "name", kMaxTextBytes);
             int64_t id = -1;
             if (Int(cl, "integerId", id) && id >= 0 && id < 1000) ci.integerId = static_cast<int>(id);
@@ -317,8 +348,11 @@ bool ParseTreeImpl(std::string_view text, PassiveTree& out, std::string* error, 
                     if (ai.name.empty()) ai.name = Str(asc, "id", kMaxTextBytes);
                     ai.internalId = Str(asc, "internalId", kMaxIdBytes);
                     ci.ascendancies.push_back(std::move(ai));
+                    replaces.push_back(Str(asc, "replace", kMaxTextBytes));
                 }
-            if (!ci.name.empty()) t.classes.push_back(std::move(ci));
+            if (ci.name.empty()) continue;
+            t.classes.push_back(std::move(ci));
+            replaceOf.push_back(std::move(replaces));
         }
     }
 
@@ -395,13 +429,11 @@ bool ParseTreeImpl(std::string_view text, PassiveTree& out, std::string* error, 
     }
     const size_t count = t.nodes.size();
 
-    // links, both directions; drawn lines with their orbit code
+    // links, both directions; drawn lines with their orbit code. A pair listed twice keeps its first
+    // code: the entries are collected in data order and deduplicated after a STABLE sort (linear per
+    // entry; a scan per entry made a tree whose nodes all link the same few nodes quadratic).
     std::vector<std::vector<std::pair<uint32_t, int8_t>>> drawn(count);
-    auto addDrawn = [&drawn](uint32_t from, uint32_t to, int8_t code) {
-        for (const auto& e : drawn[from])
-            if (e.first == to) return;   // the first entry of a pair wins
-        drawn[from].emplace_back(to, code);
-    };
+    auto addDrawn = [&drawn](uint32_t from, uint32_t to, int8_t code) { drawn[from].emplace_back(to, code); };
     for (uint32_t a = 0; a < count; ++a) {
         for (const auto& [id, orbit] : raw[a].connections) {
             const auto bi = t.indexById.find(static_cast<uint16_t>(id));
@@ -421,8 +453,11 @@ bool ParseTreeImpl(std::string_view text, PassiveTree& out, std::string* error, 
         Node& n = t.nodes[i];
         std::sort(n.links.begin(), n.links.end());
         n.links.erase(std::unique(n.links.begin(), n.links.end()), n.links.end());
-        std::sort(drawn[i].begin(), drawn[i].end(),
-                  [](const std::pair<uint32_t, int8_t>& x, const std::pair<uint32_t, int8_t>& y) { return x.first < y.first; });
+        std::stable_sort(drawn[i].begin(), drawn[i].end(),
+                         [](const std::pair<uint32_t, int8_t>& x, const std::pair<uint32_t, int8_t>& y) { return x.first < y.first; });
+        drawn[i].erase(std::unique(drawn[i].begin(), drawn[i].end(),
+                                   [](const std::pair<uint32_t, int8_t>& x, const std::pair<uint32_t, int8_t>& y) { return x.first == y.first; }),
+                       drawn[i].end());
         n.drawnLinks.reserve(drawn[i].size());
         n.drawnOrbit.reserve(drawn[i].size());
         for (const auto& [to, code] : drawn[i]) {
@@ -451,18 +486,38 @@ bool ParseTreeImpl(std::string_view text, PassiveTree& out, std::string* error, 
             for (const AttrOption& op : n.options)
                 if (op.id != 0 && op.attr != Attr::None) t.attrOfOption.emplace(op.id, op.attr);
     }
+    // variant choices (after every alias id is known) and the requirements that name them
+    for (uint32_t i = 0; i < count; ++i) {
+        Node& n = t.nodes[i];
+        for (const VariantChoice& c : n.choices)
+            if (!t.indexById.count(c.effectId) && !t.aliasOf.count(c.effectId)) t.choiceOf.emplace(c.effectId, i);
+        const RawNode& r = raw[i];
+        if (r.requiredNodeId < 0 || r.requiredEffect < 0) continue;
+        const auto g = t.indexById.find(static_cast<uint16_t>(r.requiredNodeId));
+        if (g == t.indexById.end() || g->second == i) continue;
+        const Node& gate = t.nodes[g->second];
+        if (!gate.Is(kNodeVariantChoice) || gate.choices.empty()) continue;
+        const uint16_t effect = static_cast<uint16_t>(r.requiredEffect);
+        if (effect != 0 && !gate.ChoiceById(effect)) continue;
+        n.flags |= kNodeVariantRequired;
+        n.requiredVariantNode = g->second;
+        n.requiredVariant = effect;
+    }
 
     // which Node::ascendancy value an ascendancy's nodes carry
-    for (ClassInfo& c : t.classes)
-        for (AscendancyInfo& a : c.ascendancies) {
+    const auto nodesCarry = [&t](const std::string& name) {
+        return !name.empty() && std::any_of(t.nodes.begin(), t.nodes.end(), [&name](const Node& n) { return n.ascendancy == name; });
+    };
+    for (size_t ci = 0; ci < t.classes.size(); ++ci)
+        for (size_t ai = 0; ai < t.classes[ci].ascendancies.size(); ++ai) {
+            AscendancyInfo& a = t.classes[ci].ascendancies[ai];
             a.nodesName = a.name;
-            bool own = false;
-            for (const Node& n : t.nodes)
-                if (n.ascendancy == a.name) {
-                    own = true;
-                    break;
-                }
-            if (own || a.name.empty()) continue;
+            if (a.name.empty() || nodesCarry(a.name)) continue;
+            const std::string& replaces = replaceOf[ci][ai];
+            if (nodesCarry(replaces)) {
+                a.nodesName = replaces;
+                continue;
+            }
             for (const Node& n : t.nodes) {
                 if (n.ascendancy.empty()) continue;
                 const bool keyed = std::any_of(n.variants.begin(), n.variants.end(),
@@ -507,6 +562,14 @@ bool IsVersionFolder(std::string_view v) {
 }
 
 } // namespace
+
+void PassiveTree::AttachGame(GamePassives list) {
+    game = std::move(list);
+    for (const QuestPassive& q : game.quest) {
+        const auto it = indexById.find(q.id);   // a node of this id itself, never a variant id of another
+        if (it != indexById.end() && it->second < nodes.size()) nodes[it->second].flags |= kNodeFreeAllocate;
+    }
+}
 
 uint32_t PassiveTree::IndexOf(uint16_t id) const {
     const auto it = indexById.find(id);
@@ -593,6 +656,12 @@ Attr PassiveTree::AttrOfOption(uint16_t optionId) const {
     return Attr::None;
 }
 
+uint32_t PassiveTree::VariantNodeOf(uint16_t effectId) const {
+    if (effectId == 0) return kNoIndex;
+    const auto it = choiceOf.find(effectId);
+    return (it == choiceOf.end() || it->second >= nodes.size()) ? kNoIndex : it->second;
+}
+
 std::vector<uint16_t> PassiveTree::StartNodeIds() const {
     std::vector<uint16_t> ids;
     for (const Node& n : nodes)
@@ -627,7 +696,7 @@ bool ParseTree(std::string_view json, PassiveTree& out, std::string* error, std:
 bool LoadTreeFile(const std::filesystem::path& path, PassiveTree& out, std::string* error, std::string_view versionHint) {
     out = PassiveTree{};
     try {
-        const FileRead f = ReadFileCapped(path, kMaxTreeFileBytes);
+        const FileRead f = ReadFileCapped(path, kTreeFileMaxBytes);
         switch (f.status) {
             case FileStatus::Ok: break;
             case FileStatus::Missing: return Fail(error, "the tree data file does not exist: " + PathUtf8(path));
@@ -668,6 +737,130 @@ std::string TreeFileUrl(std::string_view version) {
     if (!IsVersionFolder(version)) return {};
     return "https://raw.githubusercontent.com/PathOfBuildingCommunity/PathOfBuilding-PoE2/dev/src/TreeData/" +
            std::string(version) + "/tree.json";
+}
+
+std::string TreeLuaUrl(std::string_view version) {
+    if (!IsVersionFolder(version)) return {};
+    return "https://raw.githubusercontent.com/PathOfBuildingCommunity/PathOfBuilding-PoE2/dev/src/TreeData/" +
+           std::string(version) + "/tree.lua";
+}
+
+TreeDownload DownloadNewestTree(const HttpFn& http, const std::atomic<bool>* cancel) {
+    TreeDownload r;
+    const auto get = [](std::string url) {   // every request of the update is a plain GET
+        HttpRequest req;
+        req.url = std::move(url);
+        return req;
+    };
+    const auto cause = [](const HttpResult& h) { return h.error.empty() ? "HTTP " + std::to_string(h.status) : h.error; };
+    const auto stopped = [&]() {
+        if (!cancel || !cancel->load()) return false;
+        r = TreeDownload{};
+        r.cancelled = true;
+        r.error = "cancelled";
+        return true;
+    };
+    const auto failed = [&](const HttpResult& h, std::string what) {
+        r.httpStatus = h.status;
+        r.cancelled = h.error == "cancelled";
+        r.error = std::move(what) + ": " + cause(h);
+        return r;
+    };
+    try {
+        if (!http) {
+            r.error = "no download function";
+            return r;
+        }
+        if (stopped()) return r;
+        // 1. Which version folder is the newest (the GitHub listing of Path of Building's TreeData).
+        const HttpResult listing = http(get(TreeListingUrl()), kTreeListingMaxBytes, kTreeListingTimeoutMs, cancel);
+        r.httpStatus = listing.status;
+        if (!listing.Ok()) return failed(listing, "the list of tree versions could not be downloaded");
+        r.version = NewestTreeVersion(listing.body);
+        if (r.version.empty()) {
+            r.error = "the list of tree versions names no version";
+            return r;
+        }
+        if (stopped()) return r;
+        // 2. That folder's tree.json; from 1_0 on only tree.lua exists (tree.json answers 404).
+        HttpResult file = http(get(TreeFileUrl(r.version)), kTreeDownloadMaxBytes, kTreeDownloadTimeoutMs, cancel);
+        r.httpStatus = file.status;
+        if (file.Ok()) {
+            r.fileName = "tree.json";
+            r.jsonText = std::move(file.body);
+        } else if (file.status == 404 && file.error != "cancelled") {
+            if (stopped()) return r;
+            file = http(get(TreeLuaUrl(r.version)), kTreeDownloadMaxBytes, kTreeDownloadTimeoutMs, cancel);
+            r.httpStatus = file.status;
+            if (!file.Ok())
+                return failed(file, "the tree data of version " + r.version + " could not be downloaded (tree.json and tree.lua)");
+            r.fileName = "tree.lua";
+            LuaJsonResult lua = LuaDataToJson(file.body);
+            file.body = std::string();
+            if (!lua.Ok()) {
+                r.error = "the tree.lua of version " + r.version + " could not be read: " + lua.detail;
+                return r;
+            }
+            r.jsonText = std::move(lua.json);
+        } else {
+            return failed(file, "the tree data of version " + r.version + " could not be downloaded");
+        }
+        if (stopped()) return r;
+        // 3. It must load before it replaces anything, also at the next start: config/tree.json gets this
+        // text, and the loader reads at most kTreeFileMaxBytes.
+        if (r.jsonText.size() > kTreeFileMaxBytes) {
+            const std::string what = "the tree data (" + r.fileName + ") of version " + r.version + " is " +
+                                     std::to_string(r.jsonText.size() >> 20) + " MiB in the JSON form, more than the " +
+                                     std::to_string(kTreeFileMaxBytes >> 20) + " MiB the plugin loads";
+            r.jsonText = std::string();
+            r.error = what;
+            return r;
+        }
+        std::string err;
+        if (!ParseTree(r.jsonText, r.tree, &err, r.version)) {
+            r.jsonText.clear();
+            r.error = "the downloaded tree data (" + r.fileName + ") of version " + r.version + " is not usable: " + err;
+            return r;
+        }
+        if (stopped()) return r;
+        r.ok = true;
+        return r;
+    } catch (...) {
+        r = TreeDownload{};
+        r.error = "the tree data could not be downloaded (out of memory?)";
+        return r;
+    }
+}
+
+TreeDataCheck CheckDownloadedTree(const PassiveTree& download, const PassiveTree& bundled) {
+    TreeDataCheck c;
+    for (const Node& b : bundled.nodes) {
+        if (!b.Is(kNodeAttribute | kNodeVariantChoice)) continue;
+        const auto it = download.indexById.find(b.id);
+        if (it == download.indexById.end() || it->second >= download.nodes.size()) continue;   // gone from the tree: no pick to hold
+        const Node& d = download.nodes[it->second];
+        bool lost = false;
+        if (b.Is(kNodeAttribute)) {
+            lost = !d.Is(kNodeAttribute);
+            for (size_t k = 0; k < 3 && !lost; ++k)
+                if (b.options[k].id != 0)
+                    lost = !std::any_of(std::begin(d.options), std::end(d.options), [&](const AttrOption& o) { return o.id == b.options[k].id; });
+        }
+        if (b.Is(kNodeVariantChoice) && !lost) {
+            lost = !d.Is(kNodeVariantChoice);
+            for (size_t k = 0; k < b.choices.size() && !lost; ++k) lost = d.ChoiceById(b.choices[k].effectId) == nullptr;
+        }
+        if (lost) ++c.lostChoices;
+    }
+    for (const Node& d : download.nodes)
+        if (d.Is(kNodeVariantChoice))
+            for (const VariantChoice& v : d.choices)
+                if (download.game.ChoiceOption(v.effectId) == nullptr) ++c.unnamedOptions;
+    return c;
+}
+
+bool DownloadedTreeWins(std::string_view downloadedVersion, std::string_view bundledVersion) {
+    return CompareTreeVersions(downloadedVersion, bundledVersion) >= 0;
 }
 
 int CompareTreeVersions(std::string_view a, std::string_view b) {

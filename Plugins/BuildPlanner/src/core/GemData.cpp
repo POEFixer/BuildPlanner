@@ -89,14 +89,20 @@ bool GemData::Parse(std::string_view text, std::string* error) {
     m_gems.clear();
     m_byId.clear();
     m_byName.clear();
+    m_byNameKind[0].clear();
+    m_byNameKind[1].clear();
     m_bySkill.clear();
+    m_bySkillLower.clear();
     m_source.clear();
     m_commit.clear();
     auto fail = [&](const char* why) {
         m_gems.clear();
         m_byId.clear();
         m_byName.clear();
+        m_byNameKind[0].clear();
+        m_byNameKind[1].clear();
         m_bySkill.clear();
+        m_bySkillLower.clear();
         m_source.clear();
         m_commit.clear();
         if (error) *error = why;
@@ -140,24 +146,30 @@ bool GemData::Parse(std::string_view text, std::string* error) {
             g.tier = SplitGemTier(g.name, &g.tierBase);
             const uint32_t index = static_cast<uint32_t>(m_gems.size());
             m_byId[g.id].push_back(index);
+            // Two rows under one key make that key ambiguous (kNoIndex): a lookup never guesses.
+            const auto add = [index](std::unordered_map<std::string, uint32_t>& map, const std::string& key) {
+                const auto it = map.find(key);
+                if (it == map.end()) map.emplace(key, index);
+                else it->second = kNoIndex;
+            };
             const std::string lower = LowerAscii(g.name);
-            const auto byName = m_byName.find(lower);
-            if (byName == m_byName.end()) m_byName.emplace(lower, index);
-            else byName->second = kNoIndex;   // two gems of one name: a lookup by name is ambiguous
+            add(m_byName, lower);
+            add(m_byNameKind[g.support ? 1 : 0], lower);
             if (!g.skillId.empty()) {
-                const auto bySkill = m_bySkill.find(g.skillId);
-                if (bySkill == m_bySkill.end()) m_bySkill.emplace(g.skillId, index);
-                else bySkill->second = kNoIndex;
+                add(m_bySkill, g.skillId);
+                add(m_bySkillLower, LowerAscii(g.skillId));
             }
             m_gems.push_back(std::move(g));
         }
         if (m_gems.empty()) return fail("the gem table holds no gem");
-        // A first tier without a numeral: "Living Lightning" is tier 1 when "Living Lightning II" exists.
-        std::unordered_set<std::string> secondTiers;
+        // A first tier without a numeral: "Pin" is tier 1 when "Pin II" exists and is of the same kind (a
+        // support beside a support). An active gem named like a support's second tier is the skill that
+        // support triggers ("Impaling Blade" beside the support "Impaling Blade II"), not its first tier.
+        std::unordered_set<std::string> secondTiers[2];   // [support]
         for (const GemInfo& g : m_gems)
-            if (g.tier == 2) secondTiers.insert(g.tierBase);
+            if (g.tier == 2) secondTiers[g.support ? 1 : 0].insert(g.tierBase);
         for (GemInfo& g : m_gems)
-            if (g.tier == 0 && !g.tierBase.empty() && secondTiers.count(g.tierBase) != 0) g.tier = 1;
+            if (g.tier == 0 && !g.tierBase.empty() && secondTiers[g.support ? 1 : 0].count(g.tierBase) != 0) g.tier = 1;
         if (error) error->clear();
         return true;
     } catch (const std::bad_alloc&) {
@@ -186,6 +198,27 @@ const GemInfo* GemData::FindByName(std::string_view name) const {
         if (name.empty()) return nullptr;
         const auto it = m_byName.find(LowerAscii(name));
         return (it == m_byName.end() || it->second == kNoIndex) ? nullptr : &m_gems[it->second];
+    } catch (...) {
+        return nullptr;
+    }
+}
+
+const GemInfo* GemData::FindByName(std::string_view name, bool support) const {
+    try {
+        if (name.empty()) return nullptr;
+        const auto& map = m_byNameKind[support ? 1 : 0];
+        const auto it = map.find(LowerAscii(name));
+        return (it == map.end() || it->second == kNoIndex) ? nullptr : &m_gems[it->second];
+    } catch (...) {
+        return nullptr;
+    }
+}
+
+const GemInfo* GemData::FindBySkillIdAnyCase(std::string_view skillId) const {
+    try {
+        if (skillId.empty()) return nullptr;
+        const auto it = m_bySkillLower.find(LowerAscii(skillId));
+        return (it == m_bySkillLower.end() || it->second == kNoIndex) ? nullptr : &m_gems[it->second];
     } catch (...) {
         return nullptr;
     }

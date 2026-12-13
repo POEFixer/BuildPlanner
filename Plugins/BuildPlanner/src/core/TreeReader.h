@@ -19,7 +19,9 @@
 // kNodeSwitchable node, TreeData.h); vtables are never compared.
 // The table is accepted when >= 95 % of the candidate elements under the groups resolve AND >= 90 %
 // of the tree data's allocatable nodes (PassiveTree::AllocatableCount for the ascendancy present)
-// have an element; otherwise the problem is DataMismatch ("tree data does not match the game").
+// have an element; otherwise the problem is DataMismatch ("tree data does not match the game"). An
+// element of a quest-reward passive of the game list (PassiveTree::game, GamePassives.h; 1.0: node kind
+// 9, 19 of them) resolves too, but the tree data has no node for it: it is never in the table.
 //
 // Projection (exact to the pixel against the host formula on every node of the 0.5.5 captures):
 //   local(node) = sum over the chain canvas -> ... -> node of child.rel + (parent.mod if child.modPos
@@ -119,7 +121,8 @@ struct TreeTable {
     std::string ascendancy;                    // Node::ascendancy of the ascendancy nodes present, "" none
     // Diagnostics:
     int candidates = 0;                        // elements under the groups that were tried
-    int resolved = 0;                          // of those, how many resolved to a known id
+    int resolved = 0;                          // of those, how many resolved to a known id (a quest-reward
+                                               // passive of the game list included)
     float coverage = 0.0f;                     // nodes.size() / AllocatableCount (0..1)
     bool viaShortcut = false;                  // found through Offsets::treePanelSlot (else structurally)
     uint64_t serial = 0;                       // a new value for every table built

@@ -9,8 +9,8 @@
 //   Ok       allocated and in the build, the same way               (optional dim gold ring)
 //   Missing  in the build, not allocated                            (green, numbered in order)
 //   Wrong    allocated, not in the build                            (red: refund it)
-//   Adjust   allocated and in the build, but with another weapon set or another attribute than
-//            the build (orange); Plan::adjustBits says which
+//   Adjust   allocated and in the build, but with another weapon set, another attribute or another
+//            pick of a variant-choice passive than the build (orange); Plan::adjustBits says which
 // Never given a state: kNodeOnlyImage nodes, class start nodes, unknown ids. The ascendancy START
 // node is always Ok and never a step (the game does not list it as allocated).
 //
@@ -29,7 +29,10 @@
 //   5. the rest cannot be reached through missing nodes alone: appended in node-id order with
 //      reachable = false.
 // PoE2 rules on top: a kNodeMultipleChoiceOption node is reachable only once its choiceParent is
-// in R (or an earlier step); a kNodeConstrained node only once every one of its unlockNodes is. For
+// in R (or an earlier step); a kNodeConstrained node only once every one of its unlockNodes is; a
+// kNodeVariantRequired node (1.0: Master at Arms' warband passives) only once its requiredVariantNode
+// is, and only while that node's pick (the character's where the game reports one, else
+// Plan::wantVariant) is its requiredVariant (0 = any pick): the game does not offer it otherwise. For
 // these gates every allocated node counts, whatever its part of the tree: an Oracle's hidden main-tree
 // paths wait for an ascendancy notable, and stay unreachable (rule 5) until the character has it. A
 // step of rule 4 that opens a gate sends the order back to rule 3.
@@ -67,8 +70,12 @@ enum class NodeState : uint8_t { None = 0, Ok, Missing, Wrong, Adjust };
 
 // Why a node is Adjust (bits of Plan::adjustBits).
 enum AdjustBit : uint8_t {
-    kAdjustWeaponSet = 1u << 0,   // allocated with another weapon set than the build wants
-    kAdjustAttribute = 1u << 1    // an attribute node whose chosen attribute differs from the build's
+    kAdjustWeaponSet = 1u << 0,   // allocated with another weapon set than the build wants (never for a
+                                  // passive taken with Weapon Set III, which the build data cannot name)
+    kAdjustAttribute = 1u << 1,   // an attribute node whose chosen attribute differs from the build's (also:
+                                  // the character picked a Pathfinder alternate there, Plan::haveVariant)
+    kAdjustVariant = 1u << 2      // a kNodeVariantChoice node whose pick differs from the build's (main tree
+                                  // or ascendancy: 1.0's choice notables are ascendancy nodes)
 };
 
 // One allocated passive of the character (CharReader publishes the same shape).
@@ -85,6 +92,16 @@ struct ChosenAttr {
     bool operator==(const ChosenAttr&) const = default;
 };
 
+// The option picked on an allocated passive whose effect the player chooses (the game's store of
+// variant choices; CharReader.h "VARIANTS"): a kNodeVariantChoice node and its VariantChoice::effectId,
+// an attribute node and a Pathfinder alternate (GamePassives::attributeAlternates), or a quest-reward
+// variant passive and its option. The build's own picks are BuildSpec::variants.
+struct ChosenVariant {
+    uint16_t node = 0;       // a base id
+    uint16_t option = 0;     // the option's graph id, never 0
+    bool operator==(const ChosenVariant&) const = default;
+};
+
 struct PlanInput {
     const PassiveTree* tree = nullptr;
     const BuildSpec* target = nullptr;                  // the stage's tree (nodes, weapon sets, attributes)
@@ -92,6 +109,7 @@ struct PlanInput {
                                                         // (empty when tiers are off)
     std::vector<AllocatedNode> allocated;               // from the game, sorted by id; empty = nothing known
     std::vector<ChosenAttr> allocatedAttrs;             // from the game, sorted by node
+    std::vector<ChosenVariant> allocatedVariants;       // from the game (CharState::variants), sorted by node
     // The class whose start anchors the main tree when no start node has an allocated neighbour:
     // the character's class when known, else the build's ("Sorceress"). "" = take the build's.
     std::string className;
@@ -154,6 +172,12 @@ struct Plan {
     std::vector<Attr> wantAttr;            // the attribute the build picks on it (None = does not say / not an attribute node)
     std::vector<WeaponSet> haveSet;        // how the character has it
     std::vector<Attr> haveAttr;            // the attribute the character chose
+    // Variant-choice passives (kNodeVariantChoice; TreeData.h VariantChoice::effectId, 0 = none):
+    std::vector<uint16_t> wantVariant;     // the pick the build names (BuildSpec::variants; only a node of the
+                                           // build, only one of the node's own choices); where it names none,
+                                           // the pick its own kNodeVariantRequired nodes need when they agree
+    std::vector<uint16_t> haveVariant;     // the character's pick on an allocated node (PlanInput::allocatedVariants;
+                                           // on an attribute node: a Pathfinder alternate, no attribute then)
     std::vector<int32_t> stepOf;           // index into steps (main tree) or ascSteps (ascendancy); -1 none
 
     std::vector<PlanStep> steps;           // main tree, in order
@@ -162,6 +186,7 @@ struct Plan {
 
     int ok = 0, missing = 0, wrong = 0, adjust = 0;       // main tree (adjust: nodes in state Adjust)
     int ascOk = 0, ascMissing = 0, ascWrong = 0;          // the ordered ascendancy
+    int ascAdjust = 0;                                    // the ordered ascendancy's nodes in state Adjust
     int unreachable = 0;                   // main-tree steps with reachable == false
     int freeSteps = 0;                     // missing nodes that cost no point (!Node::CostsPoint()), main
                                            // tree and ascendancy together

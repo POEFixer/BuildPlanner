@@ -19,138 +19,30 @@
 # gem's `gameId` (the BaseItemTypes id the build XML and the game use; Path of Building writes both the
 # "Metadata/Items/Gems/" and the "Metadata/Items/Gem/" spelling and so does this file). Sorted by id.
 import argparse
+import importlib.util
 import json
 import os
 import re
 import sys
 
 
-class LuaError(Exception):
-    pass
+def _load_lua_literal():
+    """The Lua data reader shared with strip_tree.py (lua_literal.py beside this file), loaded by its path:
+    `python -I` puts no script folder on the import path."""
+    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'lua_literal.py')
+    spec = importlib.util.spec_from_file_location('bp_lua_literal', path)
+    module = importlib.util.module_from_spec(spec)
+    sys.dont_write_bytecode = True   # no __pycache__ folder beside the tools
+    spec.loader.exec_module(module)
+    return module
 
 
-_TOKEN = re.compile(
-    r'\s+|--\[\[.*?\]\]|--[^\n]*'                       # whitespace, comments
-    r'|(?P<str>"(?:[^"\\\n]|\\.)*")'                   # "string"
-    r'|(?P<num>-?(?:0[xX][0-9a-fA-F]+|\d+(?:\.\d*)?(?:[eE][-+]?\d+)?))'
-    r'|(?P<name>[A-Za-z_][A-Za-z0-9_]*)'
-    r'|(?P<op>[{}\[\]=,;])',
-    re.S)
-
-_ESCAPES = {'n': '\n', 't': '\t', 'r': '\r', '\\': '\\', '"': '"', "'": "'", '\n': '\n', 'a': '\a', 'b': '\b',
-            'f': '\f', 'v': '\v'}
-
-
-def _unescape(body):
-    out = []
-    i = 0
-    while i < len(body):
-        c = body[i]
-        if c != '\\':
-            out.append(c)
-            i += 1
-            continue
-        i += 1
-        if i >= len(body):
-            raise LuaError('a string ends in a backslash')
-        e = body[i]
-        if e.isdigit():
-            j = i
-            while j < len(body) and j < i + 3 and body[j].isdigit():
-                j += 1
-            out.append(chr(int(body[i:j])))
-            i = j
-            continue
-        if e not in _ESCAPES:
-            raise LuaError('unknown escape \\' + e)
-        out.append(_ESCAPES[e])
-        i += 1
-    return ''.join(out)
-
-
-def _tokens(text):
-    pos = 0
-    while pos < len(text):
-        m = _TOKEN.match(text, pos)
-        if not m:
-            raise LuaError('unexpected text at offset %d: %r' % (pos, text[pos:pos + 30]))
-        pos = m.end()
-        if m.group('str') is not None:
-            yield ('str', _unescape(m.group('str')[1:-1]))
-        elif m.group('num') is not None:
-            t = m.group('num')
-            yield ('num', int(t, 16) if t.lower().startswith(('0x', '-0x')) else (float(t) if any(c in t for c in '.eE') else int(t)))
-        elif m.group('name') is not None:
-            yield ('name', m.group('name'))
-        elif m.group('op') is not None:
-            yield ('op', m.group('op'))
-
-
-class _Parser:
-    """The data subset of Lua that Gems.lua uses: `return { ... }` with nested tables, strings, numbers,
-    true / false / nil. Tables become dicts (a key written twice keeps its last value, as in Lua)."""
-
-    def __init__(self, text):
-        self.toks = list(_tokens(text))
-        self.i = 0
-
-    def peek(self):
-        return self.toks[self.i] if self.i < len(self.toks) else ('eof', None)
-
-    def take(self, kind=None, value=None):
-        t = self.peek()
-        if kind and t[0] != kind or value is not None and t[1] != value:
-            raise LuaError('expected %s %r, found %r' % (kind, value, t))
-        self.i += 1
-        return t
-
-    def value(self):
-        t = self.peek()
-        if t == ('op', '{'):
-            return self.table()
-        if t[0] in ('str', 'num'):
-            self.i += 1
-            return t[1]
-        if t[0] == 'name' and t[1] in ('true', 'false', 'nil'):
-            self.i += 1
-            return {'true': True, 'false': False, 'nil': None}[t[1]]
-        raise LuaError('unexpected %r' % (t,))
-
-    def table(self):
-        self.take('op', '{')
-        out = {}
-        n = 0
-        while self.peek() != ('op', '}'):
-            t = self.peek()
-            if t == ('op', '['):
-                self.take()
-                key = self.value()
-                self.take('op', ']')
-                self.take('op', '=')
-                out[key] = self.value()
-            elif t[0] == 'name' and self.i + 1 < len(self.toks) and self.toks[self.i + 1] == ('op', '='):
-                self.i += 2
-                out[t[1]] = self.value()
-            else:
-                n += 1
-                out[n] = self.value()
-            if self.peek() in (('op', ','), ('op', ';')):
-                self.take()
-            elif self.peek() != ('op', '}'):
-                raise LuaError('expected , or } but found %r' % (self.peek(),))
-        self.take('op', '}')
-        return out
-
-    def chunk(self):
-        self.take('name', 'return')
-        v = self.value()
-        if self.peek()[0] != 'eof':
-            raise LuaError('text after the returned table')
-        return v
+_lua = _load_lua_literal()
+LuaError = _lua.LuaError
 
 
 def parse_gems_lua(text):
-    data = _Parser(text).chunk()
+    data = _lua.parse_chunk(text)
     if not isinstance(data, dict):
         raise LuaError('Gems.lua does not return a table')
     return data
@@ -160,11 +52,13 @@ _SKILL_HEAD = re.compile(r'^skills\["([^"\\]+)"\]\s*=\s*\{', re.M)
 _SKILL_COLOR = re.compile(r'^\tcolor\s*=\s*(\d+)\s*,', re.M)
 _SKILL_FLAGS = {key: re.compile(r'^\t' + key + r'\s*=\s*true\s*,', re.M)
                 for key in ('support', 'hideFromSideBar', 'hasGlobalEffect')}
+_SKILL_STAT_SET = re.compile(r'^\tstatSets\s*=\s*\{\s*\n\t\t\[1\]\s*=', re.M)
 
 
 def skill_info(folder):
-    """grantedEffect id -> {'color': n or None, 'support', 'hideFromSideBar', 'hasGlobalEffect'}, from every
-    *.lua in `folder` (the top-level fields of each `skills["Id"] = {` block: one tab deep)."""
+    """grantedEffect id -> {'color': n or None, 'support', 'hideFromSideBar', 'hasGlobalEffect', 'statSet'},
+    from every *.lua in `folder` (the top-level fields of each `skills["Id"] = {` block: one tab deep;
+    'statSet': the block has a first entry in statSets)."""
     skills = {}
     if not folder or not os.path.isdir(folder):
         return skills
@@ -180,6 +74,7 @@ def skill_info(folder):
             entry = {'color': int(m.group(1)) if m else None}
             for key, rx in _SKILL_FLAGS.items():
                 entry[key] = rx.search(text, h.end(), end) is not None
+            entry['statSet'] = _SKILL_STAT_SET.search(text, h.end(), end) is not None
             skills[h.group(1)] = entry
     return skills
 
@@ -214,9 +109,11 @@ def granted_effects(gem):
 def gem_actives(gem, skills, support):
     """How many active skills one enabled copy of the gem adds to a group's list in Path of Building
     (Modules/CalcSetup.lua: each entry of grantedEffectList, up to the first hole as ipairs walks it,
-    that is no support, not hideFromSideBar, and not a global effect left off: enableGlobal1 defaults
-    to on, enableGlobal2 to off). An effect the Skills files do not define is no entry (Lua drops the
-    nil). A gem whose own granted effect is unknown keeps the default (support ? 0 : 1)."""
+    that is no support, not hideFromSideBar, has a first stat set (Modules/Data.lua gives an effect
+    without statSets an empty list: the Knight's command gems), and is not a global effect left off:
+    enableGlobal1 defaults to on, enableGlobal2 to off). An effect the Skills files do not define is no
+    entry (Lua drops the nil). A gem whose own granted effect is unknown keeps the default
+    (support ? 0 : 1)."""
     effects = granted_effects(gem)
     if effects[0] not in skills:
         return 0 if support else 1
@@ -229,7 +126,7 @@ def gem_actives(gem, skills, support):
             continue   # table.insert(list, nil) appends nothing
         index += 1
         s = skills[effect]
-        if s['support'] or s['hideFromSideBar']:
+        if s['support'] or s['hideFromSideBar'] or not s.get('statSet', True):
             continue
         if s['hasGlobalEffect'] and index != 1:
             continue

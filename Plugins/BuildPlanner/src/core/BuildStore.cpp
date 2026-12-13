@@ -239,6 +239,14 @@ void CleanSpec(BuildSpec& s, size_t itemCount, const std::string& where, Warn& w
     s.notes.clear();
     for (auto& [node, text] : notes) s.notes.push_back(SpecNote{node, std::move(text)});
     Cap(s.notes, kMaxSpecNotes, where + " node notes", warn);
+
+    // Variant picks: one per allocated node (the later wins), never an empty pick.
+    std::map<uint16_t, uint16_t> picks;
+    for (const SpecVariant& v : s.variants)
+        if (v.effectId != 0 && std::binary_search(s.nodes.begin(), s.nodes.end(), v.nodeId)) picks[v.nodeId] = v.effectId;
+    s.variants.clear();
+    for (const auto& [node, effect] : picks) s.variants.push_back(SpecVariant{node, effect});
+    Cap(s.variants, kMaxSpecVariants, where + " variant picks", warn);
 }
 
 void CleanSkillSet(BuildSkillSet& set, const std::string& where, Warn& warn) {
@@ -349,10 +357,17 @@ json SpecJson(const BuildSpec& s) {
     json sockets = json::array(), notes = json::array();
     for (const SpecSocket& k : s.sockets) sockets.push_back({{"nodeId", k.nodeId}, {"itemIndex", k.itemIndex}});
     for (const SpecNote& n : s.notes) notes.push_back({{"nodeId", n.nodeId}, {"text", n.text}});
-    return {{"title", s.title},           {"treeVersion", s.treeVersion}, {"classId", s.classId}, {"ascendancyId", s.ascendancyId},
-            {"nodes", s.nodes},           {"weaponSet1", s.weaponSet1},   {"weaponSet2", s.weaponSet2},
-            {"attrStr", s.attrStr},       {"attrDex", s.attrDex},         {"attrInt", s.attrInt},
-            {"sockets", std::move(sockets)}, {"notes", std::move(notes)}};
+    json o = {{"title", s.title},           {"treeVersion", s.treeVersion}, {"classId", s.classId}, {"ascendancyId", s.ascendancyId},
+              {"nodes", s.nodes},           {"weaponSet1", s.weaponSet1},   {"weaponSet2", s.weaponSet2},
+              {"attrStr", s.attrStr},       {"attrDex", s.attrDex},         {"attrInt", s.attrInt},
+              {"sockets", std::move(sockets)}, {"notes", std::move(notes)}};
+    // Written only when the tree has picks: a store without 1.0 picks keeps the bytes it had.
+    if (!s.variants.empty()) {
+        json variants = json::array();
+        for (const SpecVariant& v : s.variants) variants.push_back({{"nodeId", v.nodeId}, {"effectId", v.effectId}});
+        o["variants"] = std::move(variants);
+    }
+    return o;
 }
 
 json ModsJson(const std::vector<ItemModLine>& mods) {
@@ -507,6 +522,11 @@ StoredBuild BuildFrom(const json& o, const std::string& where, Warn& warn) {
         Each(so, "notes", kMaxSpecNotes * 2, nullptr, [&](const json& n) {
             const long long node = Int(n, "nodeId", -1, 0, 0xFFFF);
             if (node >= 0) s.notes.push_back(SpecNote{static_cast<uint16_t>(node), Str(n, "text", kMaxNoteBytes)});
+        });
+        Each(so, "variants", kMaxSpecVariants * 2, nullptr, [&](const json& v) {   // absent before 1.0
+            const long long node = Int(v, "nodeId", -1, 0, 0xFFFF);
+            const long long effect = Int(v, "effectId", 0, 1, 0xFFFF);
+            if (node >= 0 && effect > 0) s.variants.push_back(SpecVariant{static_cast<uint16_t>(node), static_cast<uint16_t>(effect)});
         });
         b.specs.push_back(std::move(s));
     });

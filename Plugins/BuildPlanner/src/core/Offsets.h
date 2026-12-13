@@ -11,9 +11,10 @@
 // and ignored, never fatal.
 //
 // Sources: memory snapshots of the 0.5.5 client of 2026-11-16; for PoE2 1.0 (2026-12-11) every field
-// the 1.0 executable moved was re-derived from its code (the test captures stay 0.5.5 captures:
-// tests/ReaderFixtures.h names their layout). How each field was found, and how to find it again after
-// a patch: docs/OFFSETS.md (section 4 per group; section 6 to ship new values).
+// the 1.0 executable moved was re-derived from its code, and for client 1.0.0.2.6 (2026-12-12) the
+// passive object's lists and scalars again (+8: a new member before them). The test captures stay
+// 0.5.5 captures: tests/ReaderFixtures.h names their layout. How each field was found, and how to find
+// it again after a patch: docs/OFFSETS.md (section 4 per group; section 6 to ship new values).
 //
 // Threads: Offsets is a plain value. App loads it once in Start (render thread) and hands copies to
 // the readers; nothing mutates a copy afterwards.
@@ -37,7 +38,7 @@ namespace bp {
     X(skillInfoRow, 0x00, "tree", "SkillInfo: -> PassiveSkills.dat row (unaligned pointer)")                                   \
     X(rowGraphId, 0x30, "tree", "PassiveSkills row: u16 PassiveSkillGraphId (the Path of Building node id)")                   \
     X(rowIdString, 0x00, "tree", "PassiveSkills row: -> UTF-16 Id string (diagnostics only)")                                  \
-    X(nodeState, 0x641, "tree", "node element: u8 allocation: 0 allocated, 1 Weapon Set I, 2 Weapon Set II, 4 not allocated")  \
+    X(nodeState, 0x641, "tree", "node element: u8 allocation: 0 allocated, 1..3 Weapon Set I..III, 4 not allocated")  \
     X(nodeKind, 0x639, "tree", "node element: u8 kind: 0 normal, 1 jewel socket, 3 mastery art, 4/7 hidden, 9 quest reward (optional)") \
     X(nodeAttrIcon, 0x500, "tree", "node element: -> attribute-choice texture object, 0 unless an allocated attribute node (optional)") \
     X(attrIconPath, 0x08, "tree", "attribute texture object: -> texture path string (plusstrength / plusdexterity / plusintelligence)") \
@@ -54,19 +55,22 @@ namespace bp {
     X(objSelfBias, 0x10, "character", "the alias and objSelfA hold the object's address plus this")                            \
     X(objSelfA, 0x18, "character", "passive object: == object + objSelfBias")                                                  \
     X(objSelfB, 0x20, "character", "passive object: == object")                                                                \
-    X(objAllocated, 0x1C0, "character", "passive object: std::vector<u32> allocated: low16 graph id (ascending), byte 2 weapon set 0/1/2") \
-    X(objAttributes, 0x1F0, "character", "passive object: std::vector<u32> attribute choices: low16 node id, high16 option id") \
-    X(objGranted, 0x208, "character", "passive object: std::vector<u16> nodes granted by items (not paid with points)")        \
-    X(objJewelSockets, 0x238, "character", "passive object: std::vector of jewel socket records")                              \
+    X(objAllocated, 0x1C8, "character", "passive object: std::vector<u32> allocated: low16 graph id (ascending), byte 2 weapon set 0..3") \
+    X(objAttributes, 0x1F8, "character", "passive object: std::vector<u32> attribute choices: low16 node id, high16 option id") \
+    X(objGranted, 0x210, "character", "passive object: std::vector<u16> nodes granted by items (not paid with points)")        \
+    X(objJewelSockets, 0x240, "character", "passive object: std::vector of jewel socket records")                              \
     X(jewelSocketStride, 0x18, "character", "jewel socket record size")                                                        \
     X(jewelSocketGraphId, 0x10, "character", "jewel socket record: u16 graph id")                                              \
-    X(objLevel, 0x2E0, "character", "passive object: i32 character level")                                                     \
-    X(objQuestPoints, 0x2E4, "character", "passive object: i32 passive points from quests (the game's extra skill points)")     \
-    X(objWeaponSetPoints, 0x2E8, "character", "passive object: i32 weapon set points per set (the game's specialisation points)") \
-    X(objAscPointsA, 0x2EC, "character", "passive object: i32 ascendancy points (the game's ascendancy skill points)")          \
-    X(objPointsFromPassives, 0x2F0, "character", "passive object: i32 passive points granted by passives, added to the main tree's (0 = not read)") \
-    X(objWeaponSetPointsFromPassives, 0x2F4, "character", "passive object: i32 weapon set points granted by passives, added to each set's (0 = not read)") \
-    X(objAscPointsFromPassives, 0x2F8, "character", "passive object: i32 ascendancy points granted by passives, added to objAscPointsA (0 = not read)") \
+    X(objLevel, 0x2E8, "character", "passive object: i32 character level")                                                     \
+    X(objQuestPoints, 0x2EC, "character", "passive object: i32 passive points from quests (the game's extra skill points)")     \
+    X(objWeaponSetPoints, 0x2F0, "character", "passive object: i32 weapon set points per set (the game's specialisation points)") \
+    X(objAscPointsA, 0x2F4, "character", "passive object: i32 ascendancy points (the game's ascendancy skill points)")          \
+    X(objPointsFromPassives, 0x2F8, "character", "passive object: i32 passive points granted by passives, added to the main tree's (0 = not read)") \
+    X(objWeaponSetPointsFromPassives, 0x2FC, "character", "passive object: i32 weapon set points granted by passives, added to each set's (0 = not read)") \
+    X(objAscPointsFromPassives, 0x300, "character", "passive object: i32 ascendancy points granted by passives, added to objAscPointsA (0 = not read)") \
+    X(objClassByte, 0x1BA, "character", "passive object: u8 low 5 bits the class (Characters.IntegerId 0..11), high 3 bits the ascendancy slot (0 = not read; empty-list anchor)") \
+    X(objExpansion, 0x1E0, "character", "passive object: std::vector<u16> allocated expansion passives (0 = not read; empty-list anchor)") \
+    X(objCounters, 0x304, "character", "passive object: five i32 counts: [0] ascendancy nodes, [1] main-tree choice options, [2] quest-reward passives, [3] ascendancy choice options, [4] free ascendancy nodes (0 = not read)") \
     X(psdScanFrom, 0x200, "character", "fallback scan of UiRootStruct for the PSD slot: from")                                 \
     X(psdScanTo, 0x600, "character", "fallback scan of UiRootStruct for the PSD slot: to (exclusive)")                         \
     X(objScanFrom, 0x6000, "character", "fallback scan of the PSD for the passive object slot: from")                          \
@@ -77,7 +81,7 @@ namespace bp {
     X(nodeVtableRva, 0x359EC98, "diagnostics", "node element vtable RVA on the reference client (never compared)")             \
     X(groupVtableRva, 0x3440F88, "diagnostics", "group container vtable RVA on the reference client (never compared)")         \
     X(ascContainerVtableRva, 0x35968B0, "diagnostics", "ascendancy container vtable RVA on the reference client (never compared)") \
-    X(passiveObjVtableRva, 0x3A89E30, "diagnostics", "passive object vtable RVA on the reference client (never compared)")     \
+    X(passiveObjVtableRva, 0x34356B0, "diagnostics", "passive object vtable RVA on the reference client (never compared)")     \
     /* ======== gear / skills block (docs/OFFSETS.md sections 4.4 to 4.7) ======== */                                          \
     /* ---- UI manager and hover ---- */                                                                                       \
     X(uiElemSelf, 0x08, "hover", "any UI element: self pointer (validates a hovered pointer)")                                 \

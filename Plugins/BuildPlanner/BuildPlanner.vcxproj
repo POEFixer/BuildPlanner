@@ -102,10 +102,13 @@
     <ClCompile Include="src\core\GearMatch.cpp" />
     <ClCompile Include="src\core\FixtureGame.cpp" />
     <ClCompile Include="src\core\GearReader.cpp" />
+    <ClCompile Include="src\core\GamePassives.cpp" />
     <ClCompile Include="src\core\GemData.cpp" />
     <ClCompile Include="src\core\Http.cpp" />
     <ClCompile Include="src\core\JsonFile.cpp" />
     <ClCompile Include="src\core\Loadouts.cpp" />
+    <ClCompile Include="src\core\LuaData.cpp" />
+    <ClCompile Include="src\core\Mobalytics.cpp" />
     <ClCompile Include="src\core\Offsets.cpp" />
     <ClCompile Include="src\core\Planner.cpp" />
     <ClCompile Include="src\core\PobImport.cpp" />
@@ -154,10 +157,13 @@
     <ClInclude Include="src\core\GearMatch.h" />
     <ClInclude Include="src\core\FixtureGame.h" />
     <ClInclude Include="src\core\GearReader.h" />
+    <ClInclude Include="src\core\GamePassives.h" />
     <ClInclude Include="src\core\GemData.h" />
     <ClInclude Include="src\core\Http.h" />
     <ClInclude Include="src\core\JsonFile.h" />
     <ClInclude Include="src\core\Loadouts.h" />
+    <ClInclude Include="src\core\LuaData.h" />
+    <ClInclude Include="src\core\Mobalytics.h" />
     <ClInclude Include="src\core\Offsets.h" />
     <ClInclude Include="src\core\PlanSummary.h" />
     <ClInclude Include="src\core\Planner.h" />
@@ -185,6 +191,10 @@
     <ClInclude Include="..\..\POEFixer\plugin_sdk\PluginUi.h" />
   </ItemGroup>
   <ItemGroup>
+    <CopyFileToFolders Include="data\game_passives.json">
+      <DestinationFolders>$(OutDir)data</DestinationFolders>
+      <FileType>Document</FileType>
+    </CopyFileToFolders>
     <CopyFileToFolders Include="data\gems.json">
       <DestinationFolders>$(OutDir)data</DestinationFolders>
       <FileType>Document</FileType>

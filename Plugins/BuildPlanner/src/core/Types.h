@@ -55,9 +55,11 @@ enum class Attr : uint8_t { None = 0, Str = 1, Dex = 2, Int = 3 };
 // PoB item text ("Rarity: RELIC").
 enum class Rarity : uint8_t { Normal = 0, Magic = 1, Rare = 2, Unique = 3, Relic = 4 };
 
-// How a passive is allocated: with ordinary points, or with the points of Weapon Set I / II.
+// How a passive is allocated: with ordinary points, or with the points of Weapon Set I / II / III.
 // The values equal the game's "set" byte (docs/OFFSETS.md sections 4.1 and 4.2) and PoB's allocMode.
-enum class WeaponSet : uint8_t { None = 0, One = 1, Two = 2 };
+// Three: PoE2 1.0's third weapon set (Master at Arms' Manifold Master); only a character has it: the
+// build data names sets I and II (BuildSpec::weaponSet1 / weaponSet2).
+enum class WeaponSet : uint8_t { None = 0, One = 1, Two = 2, Three = 3 };
 
 // ---------------------------------------------------------------------------------------------
 // Equipment slots
@@ -167,6 +169,7 @@ inline constexpr size_t kMaxSpecs = 64;            // trees per build
 inline constexpr size_t kMaxNodes = 400;           // nodes per tree
 inline constexpr size_t kMaxSpecSockets = 64;      // jewel sockets with a jewel per tree
 inline constexpr size_t kMaxSpecNotes = 128;       // node notes per tree
+inline constexpr size_t kMaxSpecVariants = 64;     // variant picks per tree
 inline constexpr size_t kMaxSkillSets = 64;
 inline constexpr size_t kMaxGroups = 64;           // skill groups per skill set
 inline constexpr size_t kMaxGems = 16;             // gems per group
@@ -195,6 +198,16 @@ struct SpecNote {
     bool operator==(const SpecNote&) const = default;
 };
 
+// What the build picks on a passive whose effect the player chooses (Path of Building 1.0's
+// <Overrides><VariantOverride nodeId effectId/>; the tree data's kNodeVariantChoice nodes, TreeData.h).
+// Stored as written: whether nodeId is such a node and effectId one of its options is for the code
+// that holds the tree data to check (PassiveTree::VariantNodeOf, Node::ChoiceById).
+struct SpecVariant {
+    uint16_t nodeId = 0;       // the passive (base id)
+    uint16_t effectId = 0;     // the option picked (VariantChoice::effectId), never 0
+    bool operator==(const SpecVariant&) const = default;
+};
+
 // One passive tree of the build ("spec" in Path of Building; a stage of a leveling build).
 struct BuildSpec {
     std::string title;              // "" when PoB had none
@@ -212,6 +225,11 @@ struct BuildSpec {
     std::vector<uint16_t> attrStr, attrDex, attrInt;
     std::vector<SpecSocket> sockets;   // sorted by nodeId
     std::vector<SpecNote> notes;       // sorted by nodeId
+    // The picks on variant-choice passives: sorted by nodeId, one per node, nodes of `nodes` only. Empty
+    // for a build that names none (every build before 1.0). Path of Building infers a pick from the
+    // allocated passives that require it when the build names none; this list holds only what the build
+    // names.
+    std::vector<SpecVariant> variants;
     bool operator==(const BuildSpec&) const = default;
 };
 

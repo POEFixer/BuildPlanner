@@ -1,5 +1,18 @@
 # Changelog
 
+## 1.0.4
+
+- Path of Exile 2 1.0: the 1.0 passive tree with the Duelist and the Shadow and their new ascendancies, and the 1.0 gems.
+- "Update tree data" works again: it reads Path of Building's 1.0 tree data. A tree you downloaded under an earlier version gives way to the newer one the plugin brings.
+- Characters who took an ascendancy choice passive (Path Seeker, Bannerlord, Lessons in War and the others) or a quest-reward passive are read again. The tree marks a choice passive where you picked another option than the build, and its tooltip names the build's option.
+- Path of Building 1.0 builds: Duelist and Shadow builds and the options they pick on choice passives are imported.
+- Game hotfix 1.0.0.2.6: characters are read again, also a new character without passive points.
+- Master at Arms with Manifold Master: passives taken with the third weapon set are read, and the free points count all three sets.
+- Lessons in War: a build that names no warband gets the one its warband passives need, and a warband passive of another warband than yours is no longer numbered as a next point.
+- Free points match the game's count in more cases, and an item that grants a passive the tree data does not know no longer hides your character.
+- "Update tree data" keeps the data in use when a download lacks the options of choice passives, and says when a newer tree has choice options this version cannot match in a Mobalytics build.
+- New: Mobalytics build links (build guides and builds on profiles) can be imported; each variant of the build becomes a stage.
+
 ## 1.0.3
 
 - Path of Exile 2 1.0: the passive tree, your character's points, hovered items and the Skills panel are read from the new game version again.

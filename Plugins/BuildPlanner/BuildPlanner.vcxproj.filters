@@ -51,6 +51,9 @@
     <ClCompile Include="src\core\GearReader.cpp">
       <Filter>src\core</Filter>
     </ClCompile>
+    <ClCompile Include="src\core\GamePassives.cpp">
+      <Filter>src\core</Filter>
+    </ClCompile>
     <ClCompile Include="src\core\GemData.cpp">
       <Filter>src\core</Filter>
     </ClCompile>
@@ -61,6 +64,12 @@
       <Filter>src\core</Filter>
     </ClCompile>
     <ClCompile Include="src\core\Loadouts.cpp">
+      <Filter>src\core</Filter>
+    </ClCompile>
+    <ClCompile Include="src\core\LuaData.cpp">
+      <Filter>src\core</Filter>
+    </ClCompile>
+    <ClCompile Include="src\core\Mobalytics.cpp">
       <Filter>src\core</Filter>
     </ClCompile>
     <ClCompile Include="src\core\Offsets.cpp">
@@ -170,6 +179,9 @@
     <ClInclude Include="src\core\GearReader.h">
       <Filter>src\core</Filter>
     </ClInclude>
+    <ClInclude Include="src\core\GamePassives.h">
+      <Filter>src\core</Filter>
+    </ClInclude>
     <ClInclude Include="src\core\GemData.h">
       <Filter>src\core</Filter>
     </ClInclude>
@@ -180,6 +192,12 @@
       <Filter>src\core</Filter>
     </ClInclude>
     <ClInclude Include="src\core\Loadouts.h">
+      <Filter>src\core</Filter>
+    </ClInclude>
+    <ClInclude Include="src\core\LuaData.h">
+      <Filter>src\core</Filter>
+    </ClInclude>
+    <ClInclude Include="src\core\Mobalytics.h">
       <Filter>src\core</Filter>
     </ClInclude>
     <ClInclude Include="src\core\Offsets.h">
@@ -259,6 +277,9 @@
     </ClInclude>
   </ItemGroup>
   <ItemGroup>
+    <CopyFileToFolders Include="data\game_passives.json">
+      <Filter>data</Filter>
+    </CopyFileToFolders>
     <CopyFileToFolders Include="data\gems.json">
       <Filter>data</Filter>
     </CopyFileToFolders>

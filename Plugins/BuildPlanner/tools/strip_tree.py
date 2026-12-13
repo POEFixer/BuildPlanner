@@ -2,20 +2,25 @@
 """BuildPlanner. Makes data/tree.json from Path of Building (PoE2)'s passive tree.
 
 Usage:
-    python -I tools/strip_tree.py <PoB src/TreeData/<v>/tree.json> <out tree.json> --version 0_5 --commit <sha>
+    python -I tools/strip_tree.py <PoB src/TreeData/<v>/tree.lua or tree.json> <out tree.json> --version 1_0 --commit <sha>
 
-Path of Building Community (PoE2), github.com/PathOfBuildingCommunity/PathOfBuilding-PoE2, ships one
-tree.json per tree version (src/TreeData/0_1 .. 0_5). The plugin's loader (src/core/TreeData.cpp) reads
-that format directly, so a tree.json the user downloads later ("Update tree data") parses with the same
-code. This tool only drops what the plugin never reads (sprite and art references, oils, flavour text,
-the stats of plain small nodes, class backgrounds, the bounding box) and adds a "bp_meta" object naming
-the source, the tree version and the Path of Building commit.
+Path of Building Community (PoE2), github.com/PathOfBuildingCommunity/PathOfBuilding-PoE2, ships the passive
+tree of each tree version in src/TreeData/<v>/: tree.lua always, tree.json as well up to 0_5 (1_0 has only
+tree.lua). An input whose name ends in ".lua" is read as that Lua data file (lua_literal.py, the reader
+make_gems.py uses too): Lua sequences become lists and other tables objects, the shape Path of Building's
+own tree.json has. The plugin's loader (src/core/TreeData.cpp) reads that JSON shape directly, so a tree
+the user downloads later ("Update tree data") parses with the same code. This tool only drops what the
+plugin never reads (sprite and art references, oils, flavour text, the stats of plain small nodes, class
+backgrounds, the bounding box) and adds a "bp_meta" object naming the source, the tree version and the
+Path of Building commit.
 
 Standard library only, no network. Deterministic: sorted keys, no timestamps, the same input gives the
 same bytes.
 """
 import argparse
+import importlib.util
 import json
+import os
 import re
 import sys
 
@@ -27,10 +32,34 @@ KEEP_NODE = (
     "isNotable", "isKeystone", "isJewelSocket", "isOnlyImage", "isAttribute", "options",
     "isAscendancyStart", "ascendancyName", "classesStart", "isMultipleChoice",
     "isMultipleChoiceOption", "isFreeAllocate", "isSwitchable", "unlockConstraint",
-    "containJewelSocket",
+    "containJewelSocket", "isMultipleChoiceVariant", "variantRequirement",
 )
 KEEP_CONSTANTS = ("orbitRadii", "skillsPerOrbit", "orbitAnglesByOrbit")
 VERSION_RE = re.compile(r"^\d+_\d+$")
+
+
+def load_lua_literal():
+    """lua_literal.py beside this file, loaded by its path (`python -I` puts no script folder on the
+    import path)."""
+    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "lua_literal.py")
+    spec = importlib.util.spec_from_file_location("bp_lua_literal", path)
+    module = importlib.util.module_from_spec(spec)
+    sys.dont_write_bytecode = True   # no __pycache__ folder beside the tools
+    spec.loader.exec_module(module)
+    return module
+
+
+def read_tree(path):
+    """Path of Building's tree as JSON data, from tree.json or (a name ending in .lua) from tree.lua."""
+    with open(path, encoding="utf-8") as f:
+        text = f.read()
+    if path.lower().endswith(".lua"):
+        lua = load_lua_literal()
+        try:
+            return lua.to_json(lua.parse_chunk(text))
+        except lua.LuaError as e:
+            sys.exit("%s: not a Path of Building tree.lua (%s)" % (path, e))
+    return json.loads(text)
 
 
 def important(node):
@@ -45,6 +74,11 @@ def strip_options(node, keep_stats):
     if node.get("isAttribute") and isinstance(opts, list):
         # "+5 to any Attribute": the option ids (what the game stores as the choice) and names.
         return [{k: o[k] for k in ("id", "name") if k in o} for o in opts if isinstance(o, dict)]
+    if node.get("isMultipleChoiceVariant") and isinstance(opts, list):
+        # A passive whose effect the player picks from a list (1.0: ascendancy notables such as Path
+        # Seeker): each option's effect id (the passive the game stores as the choice), name and stats.
+        keep = ("effectId", "name") + (("stats",) if keep_stats else ())
+        return [{k: o[k] for k in keep if k in o} for o in opts if isinstance(o, dict)]
     if node.get("isSwitchable") and isinstance(opts, dict):
         out = {}
         for key, o in opts.items():
@@ -64,6 +98,9 @@ def strip_node(node):
     if "connections" in out:
         out["connections"] = [{"id": c["id"], "orbit": c.get("orbit", 0)}
                               for c in out["connections"] if isinstance(c, dict) and "id" in c]
+    if isinstance(out.get("variantRequirement"), dict):
+        # The passive shows only when node nodeId has the option effectId chosen.
+        out["variantRequirement"] = {k: v for k, v in out["variantRequirement"].items() if k in ("nodeId", "effectId")}
     opts = strip_options(node, keep_stats)
     if opts is not None:
         out["options"] = opts
@@ -74,7 +111,8 @@ def strip_class(c):
     out = {"name": c.get("name", "")}
     if "integerId" in c:
         out["integerId"] = c["integerId"]
-    out["ascendancies"] = [{k: a[k] for k in ("id", "name", "internalId") if k in a}
+    # "replace": the ascendancy whose passives this one takes over ("Abyssal Lich" -> "Lich").
+    out["ascendancies"] = [{k: a[k] for k in ("id", "name", "internalId", "replace") if k in a}
                            for a in c.get("ascendancies", []) if isinstance(a, dict)]
     return out
 
@@ -89,23 +127,24 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("src")
     ap.add_argument("out")
-    ap.add_argument("--version", required=True, help='the tree version folder, e.g. "0_5"')
+    ap.add_argument("--version", required=True, help='the tree version folder, e.g. "1_0"')
     ap.add_argument("--commit", default="", help="the Path of Building (PoE2) commit the file came from")
     a = ap.parse_args()
     if not VERSION_RE.match(a.version):
-        sys.exit("--version must look like 0_5")
+        sys.exit("--version must look like 1_0")
 
-    with open(a.src, encoding="utf-8") as f:
-        d = json.load(f)
-    if not isinstance(d.get("nodes"), dict) or "groups" not in d or not isinstance(d.get("constants"), dict):
-        sys.exit("not a Path of Building tree.json (nodes / groups / constants missing)")
+    d = read_tree(a.src)
+    if (not isinstance(d, dict) or not isinstance(d.get("nodes"), dict) or "groups" not in d
+            or not isinstance(d.get("constants"), dict)):
+        sys.exit("not a Path of Building tree (nodes / groups / constants missing)")
 
+    source_file = "tree.lua" if a.src.lower().endswith(".lua") else "tree.json"
     groups = d["groups"]
     out = {
         "bp_meta": {
-            "source": "Path of Building Community (PoE2), src/TreeData/%s/tree.json "
+            "source": "Path of Building Community (PoE2), src/TreeData/%s/%s "
                       "(github.com/PathOfBuildingCommunity/PathOfBuilding-PoE2); "
-                      "passive tree data (c) Grinding Gear Games" % a.version,
+                      "passive tree data (c) Grinding Gear Games" % (a.version, source_file),
             "treeVersion": a.version,
             "commit": a.commit,
         },

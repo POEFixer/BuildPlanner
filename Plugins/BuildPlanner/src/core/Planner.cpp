@@ -23,14 +23,18 @@
 //    only use normal nodes, weapon set allocation can also use its own set"). Every walk follows it: a
 //    node is entered from an ordinary node (the root, an ordinary allocated node or step) or from a node
 //    of its own set; a node of a set is allocated / wanted with that set (the character's set where
-//    allocated, the build's where missing). A node with no such connector falls to rule 5.
+//    allocated, the build's where missing). A node with no such connector falls to rule 5. PoE2 1.0's
+//    Weapon Set III (only the character has it) is a graph of its own the same way; its passives are
+//    taken whatever set the build gives them (never kAdjustWeaponSet).
 //  - Shortest walks: a multi-source BFS from R through missing nodes, counted in nodes. Among the
 //    shortest walks to a node: fewer point-costing nodes, then lower travel, then the smaller parent id,
 //    so the chosen walk does not depend on container order. `cost` of rule 3 = the point-costing nodes
 //    on that walk (a free node or a choice option counts 0).
 //  - travel counts the earlier trees whether or not tiers are on (it only breaks ties between costs).
-//  - Adjust is decided on the main tree only: ascendancy nodes, keystones and jewel sockets are never
-//    allocated with weapon set points, and attribute nodes are main-tree nodes. Plan::adjust counts it.
+//  - The weapon set and attribute parts of Adjust are decided on the main tree only: ascendancy nodes,
+//    keystones and jewel sockets are never allocated with weapon set points, and attribute nodes are
+//    main-tree nodes. The variant part (kAdjustVariant) also on ascendancy nodes, where 1.0's choice
+//    notables are. Plan::adjust counts the main tree, Plan::ascAdjust the ordered ascendancy.
 //  - An ascendancy start gets state Ok when it is in the target or the character's list, or when any
 //    node of its ascendancy has a state (so the lines from it get a colour). It is never a step and is
 //    never counted.
@@ -63,6 +67,9 @@ struct Walk {
     // (PassiveSpec.lua CanPathThroughAllocMode): a node is entered only from an ordinary node or one
     // of its own set, so an ordinary node never through a weapon-set node.
     std::vector<uint8_t> pathSet;
+    // The pick a kNodeVariantChoice node has for the gates of kNodeVariantRequired nodes: the
+    // character's where the game reports one, else the build's (Plan::wantVariant); 0 = none known.
+    std::vector<uint16_t> pick;
     std::vector<uint32_t> stamp;     // == epoch: dist / pts / travel / parent are valid for this BFS
     std::vector<int32_t> dist;       // missing nodes on the shortest walk, including the node
     std::vector<int32_t> pts;        // of those, the ones that cost a point
@@ -78,6 +85,7 @@ struct Walk {
         tier.assign(n, 0);
         fresh.assign(n, 1);
         pathSet.assign(n, 0);
+        pick.assign(n, 0);
         stamp.assign(n, 0);
         dist.assign(n, 0);
         pts.assign(n, 0);
@@ -91,13 +99,20 @@ struct Walk {
     bool Visited(uint32_t i) const { return stamp[i] == epoch; }
     int32_t Cost(uint32_t i) const { return t.nodes[i].CostsPoint() ? 1 : 0; }
 
-    // A multiple-choice option needs its parent, an unlockConstraint node every node it names.
+    // A multiple-choice option needs its parent, an unlockConstraint node every node it names, a
+    // variant-required node its choice node with a pick (the one it names, when it names one; a pick
+    // nobody knows does not hold it back).
     bool GateOpen(uint32_t i) const {
         const Node& node = t.nodes[i];
         if (node.Is(kNodeMultipleChoiceOption) && node.choiceParent < n && !inR[node.choiceParent]) return false;
         if (node.Is(kNodeConstrained))
             for (const uint32_t u : node.unlockNodes)
                 if (u < n && !inR[u]) return false;
+        if (node.Is(kNodeVariantRequired) && node.requiredVariantNode < n) {
+            const uint32_t r = node.requiredVariantNode;
+            if (!inR[r]) return false;
+            if (node.requiredVariant != 0 && pick[r] != 0 && pick[r] != node.requiredVariant) return false;
+        }
         return true;
     }
 
@@ -302,6 +317,8 @@ Plan BuildPlanImpl(const PlanInput& in) {
     p.wantAttr.assign(n, Attr::None);
     p.haveSet.assign(n, WeaponSet::None);
     p.haveAttr.assign(n, Attr::None);
+    p.wantVariant.assign(n, 0);
+    p.haveVariant.assign(n, 0);
     p.stepOf.assign(n, -1);
 
     // Membership.
@@ -331,14 +348,40 @@ Plan BuildPlanImpl(const PlanInput& in) {
         const uint32_t i = t.IndexOf(c.node);
         if (i < n) p.haveAttr[i] = c.attr;
     }
+    for (const SpecVariant& v : target.variants) {
+        const uint32_t i = t.IndexOf(v.nodeId);
+        if (i < n && t.nodes[i].Is(kNodeVariantChoice) && t.nodes[i].ChoiceById(v.effectId)) p.wantVariant[i] = v.effectId;
+    }
+    // A choice the build names no pick for: the pick its own warband passives need (kNodeVariantRequired
+    // with a requiredVariant), when they all agree; Path of Building infers it the same way.
+    {
+        std::vector<uint16_t> needed(n, 0);
+        std::vector<uint8_t> disagree(n, 0);
+        for (uint32_t j = 0; j < n; ++j) {
+            const Node& nj = t.nodes[j];
+            if (!inT[j] || !nj.Is(kNodeVariantRequired) || nj.requiredVariant == 0) continue;
+            const uint32_t r = nj.requiredVariantNode;
+            if (r >= n || !t.nodes[r].ChoiceById(nj.requiredVariant)) continue;
+            if (needed[r] == 0) needed[r] = nj.requiredVariant;
+            else if (needed[r] != nj.requiredVariant) disagree[r] = 1;
+        }
+        for (uint32_t i = 0; i < n; ++i)
+            if (p.wantVariant[i] == 0 && needed[i] != 0 && !disagree[i]) p.wantVariant[i] = needed[i];
+    }
+    for (const ChosenVariant& c : in.allocatedVariants) {
+        const uint32_t i = t.IndexOf(c.node);
+        if (i < n) p.haveVariant[i] = c.option;
+    }
     for (uint32_t i = 0; i < n; ++i) {
         if (!inT[i]) {   // "how the build allocates it": nothing for a node outside the build
             p.wantSet[i] = WeaponSet::None;
             p.wantAttr[i] = Attr::None;
         }
+        if (!inT[i]) p.wantVariant[i] = 0;
         if (!inA[i]) {
             p.haveSet[i] = WeaponSet::None;
             p.haveAttr[i] = Attr::None;
+            p.haveVariant[i] = 0;
         }
         if (!t.nodes[i].Is(kNodeAttribute)) {
             p.wantAttr[i] = Attr::None;
@@ -358,14 +401,20 @@ Plan BuildPlanImpl(const PlanInput& in) {
         if (inT[i] && inA[i]) {
             uint8_t bits = 0;
             if (!asc) {
-                if (p.wantSet[i] != p.haveSet[i]) bits |= kAdjustWeaponSet;
-                if (p.wantAttr[i] != Attr::None && p.haveAttr[i] != Attr::None && p.wantAttr[i] != p.haveAttr[i])
+                // Weapon Set III exists only on the character's side (the build data names sets I and
+                // II): a passive taken with it is taken, its set is not compared.
+                if (p.wantSet[i] != p.haveSet[i] && p.haveSet[i] != WeaponSet::Three) bits |= kAdjustWeaponSet;
+                // Another attribute, or a Pathfinder alternate (no attribute) where the build names one. An
+                // attribute the game does not report is no difference.
+                if (p.wantAttr[i] != Attr::None && p.wantAttr[i] != p.haveAttr[i] &&
+                    (p.haveAttr[i] != Attr::None || (node.Is(kNodeAttribute) && p.haveVariant[i] != 0)))
                     bits |= kAdjustAttribute;
             }
+            if (p.wantVariant[i] != 0 && p.haveVariant[i] != 0 && p.wantVariant[i] != p.haveVariant[i]) bits |= kAdjustVariant;
             p.adjustBits[i] = bits;
             p.state[i] = bits ? NodeState::Adjust : NodeState::Ok;
             if (!asc) ++(bits ? p.adjust : p.ok);
-            else if (ordered) ++p.ascOk;
+            else if (ordered) ++(bits ? p.ascAdjust : p.ascOk);
         } else if (inT[i]) {
             p.state[i] = NodeState::Missing;
             if (!asc) ++p.missing;
@@ -419,7 +468,8 @@ Plan BuildPlanImpl(const PlanInput& in) {
     }
     bool hasGates = false;
     for (uint32_t i = 0; i < n && !hasGates; ++i)
-        hasGates = p.state[i] == NodeState::Missing && t.nodes[i].Is(kNodeMultipleChoiceOption | kNodeConstrained);
+        hasGates = p.state[i] == NodeState::Missing && t.nodes[i].Is(kNodeMultipleChoiceOption | kNodeConstrained | kNodeVariantRequired);
+    for (uint32_t i = 0; i < n; ++i) w.pick[i] = p.haveVariant[i] != 0 ? p.haveVariant[i] : p.wantVariant[i];
 
     // Every allocated node is reached ground (gates see it).
     for (uint32_t i = 0; i < n; ++i)
