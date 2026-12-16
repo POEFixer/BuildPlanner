@@ -124,7 +124,10 @@ SkillAdvice MatchSkills(const BuildData& build, int skillSet, const SkillsState*
             ga.have = unknownOrNo;
             for (size_t k = 0; k < g.gems.size(); ++k) {
                 const BuildGem& gem = g.gems[k];
-                if (static_cast<int>(k) == main || !gem.enabled || !gem.support) continue;
+                // Every enabled gem but the main one, supports and active gems alike: an active gem the
+                // build keeps in a meta gem's socket (Bone Cage in Cast on Critical, a curse in
+                // Blasphemy) is socketed like a support and must be shown and added like one.
+                if (static_cast<int>(k) == main || !gem.enabled) continue;
                 SupportAdvice sa;
                 sa.gem = static_cast<int>(k);
                 sa.name = gem.name;

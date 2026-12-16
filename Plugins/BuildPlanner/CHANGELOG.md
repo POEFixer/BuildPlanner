@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.0.6
+
+- A skill gem socketed in a meta gem (Bone Cage in Cast on Critical, a curse in Blasphemy) is shown under it with the supports, and marked to add when it is not socketed yet.
+
 ## 1.0.5
 
 - Mobalytics build links are imported. In 1.0.4 every Mobalytics link was refused with "Mobalytics changed its format": the request the plugin sent was malformed.

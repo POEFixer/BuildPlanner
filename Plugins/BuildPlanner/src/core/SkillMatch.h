@@ -6,7 +6,8 @@
 //
 // What a "group" shows: its main skill = the mainActive-th enabled non-support gem (the first
 // non-support gem when that is disabled or out of range; a group without any active gem is left
-// out), its supports = the group's enabled support gems, in PoB order. Disabled groups are left out;
+// out), its supports = the group's other enabled gems, in PoB order: the support gems and an active gem
+// the build keeps in a meta gem's socket (Bone Cage in Cast on Critical). Disabled groups are left out;
 // granted groups (GroupSource other than Gems) only when `includeGranted`.
 //
 // Matching a build gem to a character gem: by gem id (NormalizeGemId of BuildGem::gemId against
@@ -64,7 +65,7 @@ struct GroupAdvice {
     bool granted = false;         // GroupSource != Gems
     Have have = Have::Unknown;    // the character has this skill
     int charSkill = -1;           // index into SkillsState::skills when have == Yes, else -1
-    std::vector<SupportAdvice> supports;   // the group's enabled SUPPORT gems, PoB order
+    std::vector<SupportAdvice> supports;   // the group's enabled gems but the main one, PoB order
 };
 
 // What to mark on one support socket of one of the character's skills.
@@ -81,7 +82,7 @@ struct CharSkillAdvice {
     std::vector<SocketMark> sockets;   // one per socket of the skill (CharSkill::supports order)
     // Parallel to `sockets`: the index into that group's GroupAdvice::supports of the build support
     // the socket's gem stands for (InBuild: that gem; OtherTier: the tier the build wants); -1 for an
-    // empty socket, NotInBuild, and InBuild through a non-support gem of the group.
+    // empty socket and NotInBuild.
     std::vector<int> socketWant;
     std::vector<int> add;              // indices into that group's supports: in the build, matched by NO
                                        // socket (neither InBuild nor OtherTier), PoB order
