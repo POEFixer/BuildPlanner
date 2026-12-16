@@ -184,6 +184,7 @@ json ToJson(const Settings& s) {
     j["showSkillMarks"] = s.showSkillMarks;
     j["showMissingSkills"] = s.showMissingSkills;
     j["showGrantedSkills"] = s.showGrantedSkills;
+    j["showGemcut"] = s.showGemcut;
     const char* mode = kModeNames[1].name;
     for (const ModeName& m : kModeNames)
         if (m.mode == s.skillsWindowMode) mode = m.name;
@@ -237,6 +238,7 @@ Settings FromJson(const json& j, std::vector<std::string>* w) {
     ReadBool(j, "showSkillMarks", s.showSkillMarks, w);
     ReadBool(j, "showMissingSkills", s.showMissingSkills, w);
     ReadBool(j, "showGrantedSkills", s.showGrantedSkills, w);
+    ReadBool(j, "showGemcut", s.showGemcut, w);
     if (const json* m = Find(j, "skillsWindowMode")) {
         bool known = false;
         if (m->is_string()) {

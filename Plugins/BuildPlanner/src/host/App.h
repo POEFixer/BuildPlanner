@@ -11,7 +11,7 @@
 //                   and DrawSettings start with Pump(). The two run in DIFFERENT ImGui contexts
 //                   (separate menu window): never keep an ImGui id, window pointer or frame count
 //                   across them.
-//   WATCHER thread  owned by App: discovery and slow reads through the four readers. It publishes
+//   WATCHER thread  owned by App: discovery and slow reads through the five readers. It publishes
 //                   one immutable GameView (shared_ptr<const>), swapped under a mutex. Period: 16 ms
 //                   while one of our panels is open, 100 ms otherwise in game, 1 s out of game.
 //   JOB thread      owned by App: one job at a time (data load, import, tree update, .build file),
@@ -43,6 +43,8 @@
 #include "../core/GearMatch.h"
 #include "../core/GearReader.h"
 #include "../core/GemData.h"
+#include "../core/GemcutMatch.h"
+#include "../core/GemcutReader.h"
 #include "../core/Loadouts.h"
 #include "../core/Offsets.h"
 #include "../core/Planner.h"
@@ -98,6 +100,7 @@ struct GameView {
     std::shared_ptr<const CharState> character;   // never null
     std::shared_ptr<const GearState> gear;        // never null; gear->panelOpen = inventory open
     std::shared_ptr<const SkillsState> skills;    // never null; skills->panelOpen = Skills panel open
+    std::shared_ptr<const GemcutState> gemcut;    // never null; gemcut->open = the support Gemcutting window is open
     PlayerInfo player;                            // refreshed about once a second
     uint64_t serial = 0;                          // a new value for every published view
     int64_t publishedMs = 0;                      // steady clock, milliseconds
@@ -192,6 +195,15 @@ struct OverlayFrame {
     std::shared_ptr<const SkillsState> skills;      // never null
     SkillsFrame skillsFrame;
 
+    // The support Gemcutting window: draw when DrawGemcut(). Read only while the hints on it are on
+    // (Settings::showGemcut) and App::Gemcut() has a card. gemcutFrame.ok also says that the window is
+    // still open and still has the selection the advice was made for; its tiles are parallel to
+    // App::Gemcut().wantedTiles when the advice's tilesSerial is gemcut->tilesSerial (else none were
+    // asked for).
+    bool gemcutOpen = false;
+    std::shared_ptr<const GemcutState> gemcut;      // never null
+    GemcutFrame gemcutFrame;
+
     bool DrawTree() const { return overlayActive && treeOpen && table->found && pose.ok && character->valid; }
     // The tree is open over the game but DrawTree() is false: which of the two problem texts to show
     // (Ui.h TreeProblemText / CharProblemText). 0 = no warning (the tree is closed, the overlay does
@@ -205,6 +217,7 @@ struct OverlayFrame {
     }
     bool DrawGear() const { return overlayActive && inventoryOpen && gear->found && gearFrame.ok; }
     bool DrawSkills() const { return overlayActive && skillsOpen && skillsFrame.ok; }
+    bool DrawGemcut() const { return overlayActive && gemcutOpen && gemcutFrame.ok; }
 };
 
 // ---------------------------------------------------------------------------------------------
@@ -301,6 +314,13 @@ public:
     const PlanView& Plan() const { return m_plan; }
     const GearAdvice& Gear() const { return m_gearAdvice; }              // also out of game (Unknown marks)
     const SkillAdvice& Skills() const { return m_skillAdvice; }
+    // The card and the tile marks on the support Gemcutting window (core/GemcutMatch.h), for the
+    // selection of View()->gemcut; rebuilt in Pump() when the selection, the column's tabs, the tile
+    // index or the skill advice change. Card None without a build or with the hints off. Its group and
+    // row indices point into GemcutSkills() (granted skills included whatever the Skills tab's setting),
+    // never into Skills().
+    const GemcutAdvice& Gemcut() const { return m_gemcutAdvice; }
+    const SkillAdvice& GemcutSkills() const { return m_gemcutSkills; }
     const OverlayFrame& Frame() const { return m_frame; }
 
     // ---- the "Build skills" window ----
@@ -355,6 +375,7 @@ private:
     void TakeView();
     void ResolveActive();
     void RebuildDerived();
+    void RebuildGemcut();
     void UpdateWantsOverlay();
     void FlushSaves(bool force);
     void StoreChanged();
@@ -377,6 +398,20 @@ private:
     PlanView m_plan;
     GearAdvice m_gearAdvice;
     SkillAdvice m_skillAdvice;
+    uint64_t m_skillAdviceRev = 0;             // moves whenever RebuildDerived rebuilt the advice
+    SkillAdvice m_gemcutSkills;                // GemcutSkillAdvice: what m_gemcutAdvice indexes into
+    GemcutAdvice m_gemcutAdvice;
+    // What m_gemcutAdvice was made from (RebuildGemcut rebuilds when any of it moved).
+    struct GemcutKey {
+        uint64_t adviceRev = ~0ull;
+        GemcutSelection selection = GemcutSelection::None;
+        uint64_t entity = 0;
+        std::string gemId;
+        uint64_t tabsSerial = 0;
+        uint64_t tilesSerial = 0;
+        bool tilesKnown = false;
+        bool operator==(const GemcutKey&) const = default;
+    } m_gemcutKey;
     std::shared_ptr<const GameView> m_view;
     OverlayFrame m_frame;
 

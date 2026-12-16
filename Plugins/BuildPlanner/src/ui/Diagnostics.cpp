@@ -67,6 +67,19 @@ const char* SkillsProblemText(SkillsProblem p) {
     return "";
 }
 
+const char* GemcutProblemText(GemcutProblem p) {
+    switch (p) {
+    case GemcutProblem::None: return "";
+    case GemcutProblem::NotInGame: return I18n::Tr("gemcut_problem_not_in_game");
+    case GemcutProblem::NoWindow: return I18n::Tr("gemcut_problem_no_window");
+    case GemcutProblem::MembersUnreadable: return I18n::Tr("gemcut_problem_members");
+    case GemcutProblem::SelectionUnknown: return I18n::Tr("gemcut_problem_selection");
+    case GemcutProblem::NoTileRows: return I18n::Tr("gemcut_problem_no_rows");
+    case GemcutProblem::TilesUnreadable: return I18n::Tr("gemcut_problem_tiles");
+    }
+    return "";
+}
+
 const char* GearSlotText(GearSlot slot) {
     switch (slot) {
     case GearSlot::Weapon1: return I18n::Tr("slot_weapon1");
@@ -142,9 +155,9 @@ void ReaderRow(const char* name, ReaderTone tone, const std::string& detail) {
     sui::Wrapped(detail, tone == ReaderTone::Problem ? sui::WarnColor() : sui::DimColor());
 }
 
-void ReadersTable(const GameView& v) {
+void ReadersTable(const GameView& v, bool gemcutOn) {
     const float nameW = sui::MaxTextWidth({Tr("diag_col_part"), Tr("diag_part_tree"), Tr("diag_part_character"), Tr("diag_part_gear"),
-                                           Tr("diag_part_skills")});
+                                           Tr("diag_part_skills"), Tr("diag_part_gemcut")});
     const float stateW = (std::max)(ImGui::CalcTextSize(Tr("diag_col_state")).x,
                                     (std::max)(sui::PillSize(Tr("diag_state_ok")).x,
                                                (std::max)(sui::PillSize(Tr("diag_state_waiting")).x, sui::PillSize(Tr("diag_state_problem")).x)));
@@ -210,6 +223,20 @@ void ReadersTable(const GameView& v) {
     } else {
         ReaderRow(Tr("diag_part_skills"), tone(k.problem == SkillsProblem::NotInGame), SkillsProblemText(k.problem));
     }
+
+    // The support Gemcutting window: found once per game, open or closed; a problem while it is open
+    // (the selection or its gems) costs the card or the marks only.
+    const GemcutState& gc = *v.gemcut;
+    std::string text;
+    ReaderTone gemcutTone = ReaderTone::Ok;
+    if (gc.found && gc.problem == GemcutProblem::None) {
+        text = gc.open ? TrF("diag_gemcut_open", {{"gems", Num(static_cast<long long>(gc.tiles.size()))}}) : std::string(Tr("diag_gemcut_closed"));
+    } else {
+        gemcutTone = tone(gc.problem == GemcutProblem::NotInGame);
+        text = GemcutProblemText(gc.problem);
+    }
+    if (!gemcutOn) text += std::string(text.empty() ? "" : " ") + Tr("diag_gemcut_off");
+    ReaderRow(Tr("diag_part_gemcut"), gemcutTone, text);
 }
 
 // The tree data in use, what the game says about it, and the two buttons that change it.
@@ -336,7 +363,7 @@ void DrawDiagnostics(App& app) {
     PluginUi::Tip(Tr("diag_copy_tip"));
 
     ImGui::Spacing();
-    ReadersTable(v);
+    ReadersTable(v, app.Config().showGemcut);
 
     ImGui::Spacing();
     TreeDataBlock(app, v);

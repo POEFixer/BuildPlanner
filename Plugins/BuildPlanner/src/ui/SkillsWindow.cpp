@@ -221,7 +221,7 @@ void DrawWindow(App& app) {
 
     // Over the game: never on a tooltip of the game. It comes back when the tooltip is gone.
     if (g_lastBox.ok && f.overlayActive) {
-        const theme::Avoid tips = theme::GameTooltips(f.pose, f.gearFrame, f.skillsFrame);
+        const theme::Avoid tips = theme::GameTooltips(f.pose, f.gearFrame, f.skillsFrame, f.gemcutFrame);
         if (tips.Hits(ImVec2(g_lastBox.x, g_lastBox.y), ImVec2(g_lastBox.w, g_lastBox.h))) return;
     }
 

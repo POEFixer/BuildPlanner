@@ -98,6 +98,7 @@ std::shared_ptr<GameView> EmptyView() {
     v->character = std::make_shared<const CharState>();
     v->gear = std::make_shared<const GearState>();
     v->skills = std::make_shared<const SkillsState>();
+    v->gemcut = std::make_shared<const GemcutState>();
     return v;
 }
 
@@ -152,6 +153,35 @@ const char* Name(SkillsProblem p) {
     case SkillsProblem::NoGems: return "no gems";
     case SkillsProblem::NoPanel: return "no panel";
     case SkillsProblem::ReadFailed: return "read failed";
+    }
+    return "?";
+}
+const char* Name(GemcutProblem p) {
+    switch (p) {
+    case GemcutProblem::None: return "none";
+    case GemcutProblem::NotInGame: return "not in game";
+    case GemcutProblem::NoWindow: return "no window";
+    case GemcutProblem::MembersUnreadable: return "members unreadable";
+    case GemcutProblem::SelectionUnknown: return "selection unknown";
+    case GemcutProblem::NoTileRows: return "no tile rows";
+    case GemcutProblem::TilesUnreadable: return "tiles unreadable";
+    }
+    return "?";
+}
+const char* Name(GemcutSelection s) {
+    switch (s) {
+    case GemcutSelection::None: return "none";
+    case GemcutSelection::AllGems: return "all gems";
+    case GemcutSelection::Skill: return "skill";
+    }
+    return "?";
+}
+const char* Name(GemcutCard c) {
+    switch (c) {
+    case GemcutCard::None: return "none";
+    case GemcutCard::Skill: return "skill";
+    case GemcutCard::NotInBuild: return "not in the build";
+    case GemcutCard::AllGems: return "all gems";
     }
     return "?";
 }
@@ -211,6 +241,7 @@ struct App::Shared {
     bool kick = false;
     std::atomic<bool> hasBuild{false};
     std::atomic<bool> windowShown{false};
+    std::atomic<bool> gemcutOn{true};            // Settings::showGemcut: the Gemcutting window counts as our panel
     // watcher -> render
     std::shared_ptr<const GameView> view;
 
@@ -222,6 +253,7 @@ App::App() : m_view(EmptyView()) {
     m_frame.character = m_view->character;
     m_frame.gear = m_view->gear;
     m_frame.skills = m_view->skills;
+    m_frame.gemcut = m_view->gemcut;
 }
 
 App::~App() { Stop(); }
@@ -496,6 +528,7 @@ void App::WatcherMain() {
     CharReader charReader(game, m_offsets.values);
     GearReader gearReader(game, m_offsets.values);
     SkillsReader skillsReader(game, m_offsets.values);
+    GemcutReader gemcutReader(game, m_offsets.values);
     std::shared_ptr<const CharState> character = std::make_shared<const CharState>();
     PlayerInfo player;
     uint64_t treeRevSeen = 0, serial = 0;
@@ -522,6 +555,7 @@ void App::WatcherMain() {
                     charReader.Kick();
                     gearReader.Kick();
                     skillsReader.Kick();
+                    gemcutReader.Kick();
                     lastCharMs = 0;
                     lastPlayerMs = 0;
                 }
@@ -535,6 +569,7 @@ void App::WatcherMain() {
                 charReader.Reset();
                 gearReader.Reset();
                 skillsReader.Reset();
+                gemcutReader.Reset();
                 character = std::make_shared<const CharState>();
                 player = PlayerInfo{};
                 lastCharMs = lastPlayerMs = 0;
@@ -553,8 +588,10 @@ void App::WatcherMain() {
             view->character = character;
             view->gear = gearReader.Tick(t);
             view->skills = skillsReader.Tick(t);
+            view->gemcut = gemcutReader.Tick(t);
             if (!view->gear) view->gear = std::make_shared<const GearState>();
             if (!view->skills) view->skills = std::make_shared<const SkillsState>();
+            if (!view->gemcut) view->gemcut = std::make_shared<const GemcutState>();
             if (!t.status.inGame) {
                 player = PlayerInfo{};
                 lastPlayerMs = 0;
@@ -566,7 +603,10 @@ void App::WatcherMain() {
             view->serial = ++serial;
             view->publishedMs = t.nowMs;
 
-            const bool panelOpen = view->treeOpen || view->gear->panelOpen || view->skills->panelOpen;
+            // The support Gemcutting window counts while its hints are on (the reader runs either way: the
+            // Diagnostics card names its state).
+            const bool panelOpen = view->treeOpen || view->gear->panelOpen || view->skills->panelOpen ||
+                                   (view->gemcut->open && sh.gemcutOn.load(std::memory_order_relaxed));
             period = !t.status.inGame ? kPeriodIdleMs : panelOpen ? kPeriodPanelMs : kPeriodGameMs;
             // The host polls WantsOverlay() also while it draws no plugin frame: keep it current here.
             m_wantsOverlay.store(t.status.inGame && sh.hasBuild.load() && (panelOpen || sh.windowShown.load()),
@@ -899,6 +939,7 @@ void App::Pump() {
     DrainResults();
     TakeView();
     RebuildDerived();
+    RebuildGemcut();
     PollSkillsWindow();
     UpdateWantsOverlay();
     KeepBuildFileUpdated();
@@ -1181,6 +1222,7 @@ void App::RebuildDerived() {
             static_cast<uint64_t>(v.player.valid ? (v.player.level & 0x7F) : 0)};
     if (key[0] == m_derivedKey[0] && key[1] == m_derivedKey[1] && key[2] == m_derivedKey[2] && key[3] == m_derivedKey[3]) return;
     for (int i = 0; i < 4; ++i) m_derivedKey[i] = key[i];
+    ++m_skillAdviceRev;   // RebuildGemcut follows
 
     ResolveActive();
     const uint64_t planSerial = m_plan.serial + 1;
@@ -1188,6 +1230,7 @@ void App::RebuildDerived() {
     m_plan.serial = planSerial;
     m_gearAdvice = GearAdvice{};
     m_skillAdvice = SkillAdvice{};
+    m_gemcutSkills = SkillAdvice{};
     const StoredBuild* build = m_active.build;
     if (!build) return;
 
@@ -1228,6 +1271,27 @@ void App::RebuildDerived() {
     }
     m_gearAdvice = MatchGear(*build, m_active.sets.itemSet, v.gear.get());
     m_skillAdvice = MatchSkills(*build, m_active.sets.skillSet, v.skills.get(), m_gems.get(), m_settings.showGrantedSkills);
+    m_gemcutSkills = GemcutSkillAdvice(*build, m_active.sets.skillSet, v.skills.get(), m_gems.get());
+}
+
+// The card and the tile marks on the support Gemcutting window: made again when the selection, the
+// column's tabs, the tile index or the skill advice (RebuildDerived: the build, the settings, the
+// character's skills, the gem data) moved. Cheap (one pass over the tiles), and only then.
+void App::RebuildGemcut() {
+    const GemcutState& g = *m_view->gemcut;
+    GemcutKey key;
+    key.adviceRev = m_skillAdviceRev;
+    key.selection = g.selection;
+    key.entity = g.selectedEntity;
+    key.gemId = g.selectedGemId;
+    key.tabsSerial = g.tabsSerial;
+    key.tilesSerial = g.tilesSerial;
+    key.tilesKnown = g.tilesKnown;
+    if (key == m_gemcutKey) return;
+    m_gemcutKey = std::move(key);
+    m_gemcutAdvice = GemcutAdvice{};
+    if (!m_active.build || !m_settings.showGemcut) return;
+    m_gemcutAdvice = MatchGemcut(*m_active.build, m_gemcutSkills, m_view->skills.get(), m_gems.get(), g);
 }
 
 void App::UpdateWantsOverlay() {
@@ -1235,8 +1299,9 @@ void App::UpdateWantsOverlay() {
     m_shared->hasBuild.store(hasBuild);
     const bool windowShown = m_skillsWindow.Shown();
     m_shared->windowShown.store(windowShown);
+    m_shared->gemcutOn.store(m_settings.showGemcut);
     const GameView& v = *m_view;
-    const bool panelOpen = v.treeOpen || v.gear->panelOpen || v.skills->panelOpen;
+    const bool panelOpen = v.treeOpen || v.gear->panelOpen || v.skills->panelOpen || (v.gemcut->open && m_settings.showGemcut);
     m_wantsOverlay.store(m_hostCompatible && v.status.inGame && hasBuild && (panelOpen || windowShown),
                          std::memory_order_relaxed);
 }
@@ -1248,6 +1313,7 @@ void App::ReadOverlayFrame() {
     m_frame.character = v.character;
     m_frame.gear = v.gear;
     m_frame.skills = v.skills;
+    m_frame.gemcut = v.gemcut;
     if (!m_started || !m_game || !m_readsGame) return;
     if (!m_demo && !m_ctx) return;
     m_frame.inGame = v.status.inGame;
@@ -1276,6 +1342,7 @@ void App::ReadOverlayFrame() {
     m_frame.treeOpen = v.treeOpen;
     m_frame.inventoryOpen = v.gear->panelOpen;
     m_frame.skillsOpen = v.skills->panelOpen;
+    m_frame.gemcutOpen = v.gemcut->open;
     if (!m_active.build || !m_frame.overlayActive) return;   // nothing is drawn, so nothing is read
 
     // The only game reads on the render thread (CLAUDE.md "Threads").
@@ -1311,6 +1378,18 @@ void App::ReadOverlayFrame() {
     if (m_frame.inventoryOpen && v.gear->found && (gearHints || (skillHints && m_frame.skillsOpen)))
         m_frame.gearFrame = ReadGearFrame(*m_game, *v.gear, m_frame.mouse, m_frame.mouseValid);
     if (m_frame.skillsOpen && skillHints) m_frame.skillsFrame = ReadSkillsFrame(*m_game, *v.skills);
+
+    // The support Gemcutting window, while its hints are on and there is something to say: this frame's
+    // visible bit and selection (ReadGemcutFrame fails closed on either: a window closed or a skill picked
+    // since the watcher's read counts as closed), the game's tooltip and the marked tiles. Marks only
+    // when the advice indexes this very tile index.
+    if (m_frame.gemcutOpen && m_settings.showGemcut && v.gemcut->found && v.gemcut->selection != GemcutSelection::None &&
+        m_gemcutAdvice.card != GemcutCard::None && m_gemcutAdvice.selectedEntity == v.gemcut->selectedEntity) {
+        static const std::vector<int> kNoTiles;
+        const bool marks = v.gemcut->tilesKnown && m_gemcutAdvice.tilesSerial == v.gemcut->tilesSerial;
+        m_frame.gemcutFrame = ReadGemcutFrame(*m_game, *v.gemcut, marks ? m_gemcutAdvice.wantedTiles : kNoTiles);
+        if (!m_frame.gemcutFrame.ok) m_frame.gemcutOpen = false;
+    }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1467,7 +1546,7 @@ std::string App::DiagnosticsText() const {
     }
     line("gem data", m_gems ? num(static_cast<long long>(m_gems->Size())) + " gems" : std::string("not loaded"));
 
-    // The four readers.
+    // The five readers.
     const TreeTable& t = *v.tree;
     line("tree panel", std::string("open ") + YesNo(v.treeOpen) + ", found " + YesNo(t.found) + ", problem " + Name(t.problem) +
                            ", nodes " + num(static_cast<long long>(t.nodes.size())) + ", candidates " + num(t.candidates) +
@@ -1504,6 +1583,13 @@ std::string App::DiagnosticsText() const {
     line("skills", std::string("problem ") + Name(k.problem) + ", skills known " + YesNo(k.skillsKnown) + " (" +
                        num(static_cast<long long>(k.skills.size())) + "), panel found " + YesNo(k.panelFound) + ", built " +
                        YesNo(k.panelBuilt) + ", open " + YesNo(k.panelOpen) + ", blocks " + num(static_cast<long long>(k.blocks.size())));
+    const GemcutState& gc = *v.gemcut;
+    line("gemcutting window", std::string("found ") + YesNo(gc.found) + (gc.foundBySearch ? " (by the search: the slot moved)" : "") +
+                                  ", problem " + Name(gc.problem) + ", open " + YesNo(gc.open) + ", selection " + Name(gc.selection) +
+                                  (gc.selectedGemId.empty() ? std::string() : " " + gc.selectedGemId) + ", game build plan shown " +
+                                  YesNo(gc.planButtonShown) + ", tabs " + num(static_cast<long long>(gc.tabs.size())) +
+                                  " (known " + YesNo(gc.tabsKnown) + "), rows " + num(gc.tierRows) + ", tiles " + num(gc.tilesTotal) +
+                                  " (failed " + num(gc.tilesFailed) + ", known " + YesNo(gc.tilesKnown) + ")");
 
     // The selection and what follows from it.
     line("builds", num(static_cast<long long>(m_store.builds.size())) + " stored" +
@@ -1544,6 +1630,12 @@ std::string App::DiagnosticsText() const {
     line("skill advice", "set " + num(m_skillAdvice.skillSet + 1) + ", groups " + num(static_cast<long long>(m_skillAdvice.groups.size())) +
                              ", missing " + num(static_cast<long long>(m_skillAdvice.missing.size())) + ", character known " +
                              YesNo(m_skillAdvice.charKnown));
+    line("gemcut advice", std::string("hints ") + (m_settings.showGemcut ? "on" : "off") + ", card " + Name(m_gemcutAdvice.card) +
+                              ", group " + num(m_gemcutAdvice.group + 1) + (m_gemcutAdvice.byGemId ? " (by the gem id)" : "") + ", chips " +
+                              num(static_cast<long long>(m_gemcutAdvice.chips.size())) + ", rows " +
+                              num(static_cast<long long>(m_gemcutAdvice.rows.size())) + ", complete " + num(m_gemcutAdvice.completeSkills) +
+                              ", missing " + num(m_gemcutAdvice.missingSkills) +
+                              ", tile marks " + num(static_cast<long long>(m_gemcutAdvice.tiles.size())));
 
     // Offsets: the files read and every value that is not the built-in one.
     line("offsets", std::string("data file ") + (m_offsets.dataFileRead ? "read" : "not read") + ", config file " +

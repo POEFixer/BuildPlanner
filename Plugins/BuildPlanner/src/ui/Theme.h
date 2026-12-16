@@ -9,7 +9,7 @@
 // column. Helpers that take an ImDrawList draw in the list's coordinates (game client pixels for the
 // overlays) and snap to whole pixels. RENDER thread only (they call ImGui).
 //
-// One visual language (the three overlays, the "Build skills" window and the tabs use the same parts):
+// One visual language (the four overlays, the "Build skills" window and the tabs use the same parts):
 //   Card   a translucent dark panel with a 1 px light border; a small gold caption, text rows, thin
 //          rules, rows of chips, a verdict row with a mark. Everything a hint says in words is a Card.
 //   Chip   a rounded pill in the colour of what it names (a gem's attribute colour), optionally led by
@@ -33,6 +33,7 @@
 #include "../../../../POEFixer/plugin_sdk/PluginSDK.h"
 #include "../../../../POEFixer/plugin_sdk/PluginUi.h"
 
+#include "../core/GemcutReader.h"   // GemcutFrame
 #include "../core/SkillsReader.h"   // SkillsFrame
 #include "../core/TreeReader.h"     // TreePose, and through it GearReader.h (GameTooltip, GearFrame)
 #include "../core/Types.h"
@@ -367,6 +368,14 @@ inline Rect& SkillsWindowBox() {
     return box;
 }
 
+// The box of the card the Gemcutting window overlay drew in this frame's DrawUI (ok == false: none).
+// OverlayGemcut.cpp resets it at the start of its call and sets it when it draws the card; its own
+// tile marks keep off it, and so does anything drawn after it that must not cover the card.
+inline Rect& GemcutCardBox() {
+    static Rect box;
+    return box;
+}
+
 // ---- the Skills panel's column of cards ----
 // The inventory panel's left edge: its own rectangle when the gear reader has it (GearFrame::panel),
 // else where the panel is anchored (the client's right edge less kSidePanelWidthPerHeight).
@@ -397,7 +406,7 @@ inline SkillsColumn SkillsColumnBeside(float panelRight, float endX) {
 // A few rectangles of the client (the game's tooltips, our own window): a mark or a ring under one is
 // left out, a card is placed beside them. Fixed size, no allocation.
 struct Avoid {
-    static constexpr int kMax = 6;
+    static constexpr int kMax = 8;
     Rect rects[kMax];
     int count = 0;
 
@@ -435,6 +444,12 @@ inline Avoid GameTooltips(const TreePose& pose, const GearFrame& gear, const Ski
     avoid.Add(gear.tooltip);
     avoid.Add(gear.gameTooltip);
     avoid.Add(skills.tooltip);
+    return avoid;
+}
+// The same with the Gemcutting window's frame (a gem tile's tooltip while one is hovered).
+inline Avoid GameTooltips(const TreePose& pose, const GearFrame& gear, const SkillsFrame& skills, const GemcutFrame& gemcut) {
+    Avoid avoid = GameTooltips(pose, gear, skills);
+    avoid.Add(gemcut.tooltip);
     return avoid;
 }
 
@@ -487,12 +502,27 @@ public:
     void Line(std::string_view text, ImU32 color = kText) { Add(Kind::Text, text, color, 1.0f); }
     void Small(std::string_view text, ImU32 color = kTextDim) { Add(Kind::Text, text, color, 0.9f); }
     void Separator() { Add(Kind::Rule, {}, 0, 1.0f); }                                     // a thin rule with spacing
+    // Empty space of `ems` em between two rows (between the skills of a list).
+    void Space(float ems) {
+        Add(Kind::Space, {}, 0, 1.0f);
+        m_rows.back().height = PluginUi::SnapPx(Em() * std::max(ems, 0.0f));
+    }
+    // Rows added from now on start where the text of a DotLine / MarkLine starts (true) or at the
+    // card's left (false): what belongs to a named line sits under its name.
+    void Indent(bool on) { m_indent = on; }
     bool Empty() const { return m_rows.empty(); }
 
     // A text row led by a mark (the verdict that ends a card: tick + "You wear this item").
     void MarkLine(Mark mark, std::string_view text, ImU32 color) {
         Add(Kind::Text, text, color, 1.0f);
         m_rows.back().mark = mark;
+    }
+    // A text row led by a dot in `dotColor` (a skill's name with its gem colour, as the "Build skills"
+    // window shows it).
+    void DotLine(std::string_view text, ImU32 dotColor, ImU32 color = kText) {
+        Add(Kind::Text, text, color, 1.0f);
+        m_rows.back().mark = Mark::Dot;
+        m_rows.back().markColor = dotColor;
     }
     // Several pieces of text on one line, each in its colour, half an em apart ("Take 5  Refund 2").
     // A piece that does not fit starts the next line; a piece is never split.
@@ -548,17 +578,19 @@ public:
         for (const Row& r : m_rows) {
             const float fs = FontPx(r.scale);
             switch (r.kind) {
+            case Kind::Space: break;
             case Kind::Rule: {
                 const float ry = PluginUi::SnapPx(y + r.height * 0.5f);
                 dl->AddLine(ImVec2(left, ry), ImVec2(a.x + size.x - pad.x, ry), kRule);
                 break;
             }
             case Kind::Text: {
-                float x = left;
-                float wrap = m_maxWidth;
+                float x = left + r.indent;
+                float wrap = m_maxWidth - r.indent;
                 if (r.mark != Mark::None) {
                     const float lead = MarkLead();
-                    DrawMarkGlyph(dl, ImVec2(PluginUi::SnapPx(x + lead * 0.4f), PluginUi::SnapPx(y + fs * 0.55f)), fs * 0.45f, r.mark, MarkColor(r.mark));
+                    DrawMarkGlyph(dl, ImVec2(PluginUi::SnapPx(x + lead * 0.4f), PluginUi::SnapPx(y + fs * 0.55f)), fs * 0.45f, r.mark,
+                                  r.markColor != 0 ? r.markColor : MarkColor(r.mark));
                     x += lead;
                     wrap -= lead;
                 }
@@ -567,7 +599,7 @@ public:
             }
             case Kind::Flow:
                 for (const Item& it : r.items) {
-                    const ImVec2 p(left + it.x, y + it.y);
+                    const ImVec2 p(left + r.indent + it.x, y + it.y);
                     if (it.chip) {
                         DrawMarkChip(dl, p, it.text.c_str(), it.color, it.mark);
                     } else {
@@ -581,7 +613,7 @@ public:
     }
 
 private:
-    enum class Kind : uint8_t { Text, Rule, Flow };
+    enum class Kind : uint8_t { Text, Rule, Flow, Space };
     struct Item {
         std::string text;
         ImU32 color = 0;
@@ -595,7 +627,9 @@ private:
         ImU32 color = 0;
         float scale = 1.0f;
         Mark mark = Mark::None;
+        ImU32 markColor = 0;   // 0 = the mark's own colour
         bool chips = false;
+        float indent = 0.0f;   // pixels right of the card's text left (Indent)
         std::vector<Item> items;
         float height = 0.0f;
     };
@@ -613,6 +647,7 @@ private:
         r.text.assign(text);
         r.color = color;
         r.scale = scale;
+        r.indent = m_indent && kind != Kind::Rule ? MarkLead() : 0.0f;
         m_rows.push_back(std::move(r));
         m_measured = false;
     }
@@ -633,10 +668,12 @@ private:
         m_height = 0.0f;
         for (Row& r : m_rows) {
             const float fs = FontPx(r.scale);
-            if (r.kind == Kind::Rule) {
+            if (r.kind == Kind::Space) {
+                // its height was set by Space()
+            } else if (r.kind == Kind::Rule) {
                 r.height = PluginUi::SnapPx(Em() * 0.5f);
             } else if (r.kind == Kind::Text) {
-                const float lead = r.mark != Mark::None ? MarkLead() : 0.0f;
+                const float lead = r.indent + (r.mark != Mark::None ? MarkLead() : 0.0f);
                 const ImVec2 t = font->CalcTextSizeA(fs, FLT_MAX, m_maxWidth - lead, r.text.c_str());
                 r.height = PluginUi::SnapPx(std::max(t.y, fs)) + rowGap;
                 m_width = std::max(m_width, std::min(t.x, m_maxWidth - lead) + lead);
@@ -645,12 +682,13 @@ private:
                 const float gapX = PluginUi::SnapPx(Em() * (r.chips ? 0.3f : 0.5f));
                 const float gapY = PluginUi::SnapPx(Em() * 0.2f);
                 const float lineH = r.chips ? ChipSize("A").y : PluginUi::SnapPx(fs);
+                const float flowWidth = m_maxWidth - r.indent;
                 float x = 0.0f, y = 0.0f;
                 for (Item& it : r.items) {
                     ImVec2 size = ItemSize(font, fs, it);
                     // A name wider than the whole card (untrusted build text): cut it, never overflow.
-                    while (size.x > m_maxWidth && CutTail(it.text)) size = ItemSize(font, fs, it);
-                    if (x > 0.0f && x + size.x > m_maxWidth) {
+                    while (size.x > flowWidth && CutTail(it.text)) size = ItemSize(font, fs, it);
+                    if (x > 0.0f && x + size.x > flowWidth) {
                         x = 0.0f;
                         y += lineH + gapY;
                     }
@@ -659,7 +697,7 @@ private:
                     it.w = size.x;
                     it.h = size.y;
                     it.lineH = lineH;
-                    m_width = std::max(m_width, std::min(x + size.x, m_maxWidth));
+                    m_width = std::max(m_width, r.indent + std::min(x + size.x, flowWidth));
                     x += size.x + gapX;
                 }
                 r.height = y + lineH + rowGap + (r.chips ? gapY : 0.0f);
@@ -673,6 +711,7 @@ private:
     float m_maxWidth = 0.0f, m_minWidth = 0.0f, m_width = 0.0f, m_height = 0.0f;
     ImU32 m_accent = 0;
     bool m_measured = false;
+    bool m_indent = false;
 };
 
 // ---- ImGui-item helpers (settings tabs and the info window: they advance the layout) ----

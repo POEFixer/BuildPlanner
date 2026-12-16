@@ -102,6 +102,8 @@
     <ClCompile Include="src\core\GearMatch.cpp" />
     <ClCompile Include="src\core\FixtureGame.cpp" />
     <ClCompile Include="src\core\GearReader.cpp" />
+    <ClCompile Include="src\core\GemcutMatch.cpp" />
+    <ClCompile Include="src\core\GemcutReader.cpp" />
     <ClCompile Include="src\core\GamePassives.cpp" />
     <ClCompile Include="src\core\GemData.cpp" />
     <ClCompile Include="src\core\Http.cpp" />
@@ -123,6 +125,7 @@
     <ClCompile Include="src\host\Plugin.cpp" />
     <ClCompile Include="src\ui\Diagnostics.cpp" />
     <ClCompile Include="src\ui\OverlayGear.cpp" />
+    <ClCompile Include="src\ui\OverlayGemcut.cpp" />
     <ClCompile Include="src\ui\OverlaySkills.cpp" />
     <ClCompile Include="src\ui\OverlayTree.cpp" />
     <ClCompile Include="src\ui\SettingsUi.cpp" />
@@ -157,6 +160,8 @@
     <ClInclude Include="src\core\GearMatch.h" />
     <ClInclude Include="src\core\FixtureGame.h" />
     <ClInclude Include="src\core\GearReader.h" />
+    <ClInclude Include="src\core\GemcutMatch.h" />
+    <ClInclude Include="src\core\GemcutReader.h" />
     <ClInclude Include="src\core\GamePassives.h" />
     <ClInclude Include="src\core\GemData.h" />
     <ClInclude Include="src\core\Http.h" />

@@ -105,6 +105,7 @@ struct Settings {
     bool showSkillMarks = true;           // marks on the Skills panel's support sockets + the "Add:" line
     bool showMissingSkills = true;        // the "Missing skills" box above the panel's list
     bool showGrantedSkills = false;       // include skills granted by items / passives / default attacks
+    bool showGemcut = true;               // the card and the gem marks on the game's support Gemcutting window
     SkillsWindowMode skillsWindowMode = SkillsWindowMode::Never;
     int skillsWindowHotkey = 0;           // virtual-key code that toggles the window, 0 = none
 

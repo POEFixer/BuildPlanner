@@ -31,12 +31,14 @@ namespace I18n = PluginSDK::I18n;   // I18n::Tr / TrId / TrF / Key
 // ---- overlays over the game: DrawUI, after App::Pump() and App::ReadOverlayFrame() ----
 // Each one returns at once when its part is off, no build is selected or its panel is closed. They
 // draw on `OverlayDrawList(app)` in game client pixels, and ONLY while OverlayFrame::overlayActive:
-// without the host's overlay DrawUI runs inside the menu window. The three draw-list overlays gate on
-// OverlayFrame::DrawTree() / DrawGear() / DrawSkills(); the tree overlay shows one warning line when
+// without the host's overlay DrawUI runs inside the menu window. The four draw-list overlays gate on
+// OverlayFrame::DrawTree() / DrawGear() / DrawSkills() / DrawGemcut(); the tree overlay shows one warning line when
 // OverlayFrame::TreeWarning() names a problem (fail closed: no rings without the character's passives).
 void DrawTreeOverlay(App& app);     // ui/OverlayTree.cpp   - rings, numbers, lines, badges, summary, tooltip
 void DrawGearOverlay(App& app);     // ui/OverlayGear.cpp   - slot marks and the build item card
 void DrawSkillsOverlay(App& app);   // ui/OverlaySkills.cpp - socket marks, "Add:" chips, "Missing skills"
+void DrawGemcutOverlay(App& app);   // ui/OverlayGemcut.cpp - the card beside the support Gemcutting window
+                                    //                        and the marks on its gem tiles
 void DrawSkillsWindow(App& app);    // ui/SkillsWindow.cpp  - the "Build skills" info window;
                                     //                        the only one that opens a window (PluginSDK::InfoWindow)
 
@@ -57,6 +59,7 @@ const char* TreeProblemText(TreeProblem p);
 const char* CharProblemText(CharProblem p);
 const char* GearProblemText(GearProblem p);
 const char* SkillsProblemText(SkillsProblem p);
+const char* GemcutProblemText(GemcutProblem p);
 // The display name of an equipment slot ("Main hand", "Charm 2") in the program language: the ONE
 // place slot names come from, for the Gear tab and the build item card alike. Keys
 // slot_* of lang/en.json. Count / out of range -> "".

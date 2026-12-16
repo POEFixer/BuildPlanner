@@ -146,6 +146,7 @@ bool SkillsCard(App& app, Settings& s) {
     changed |= Toggle(I18n::Key("display_skill_marks"), "bpSkillMarks", s.showSkillMarks, I18n::Key("display_skill_marks_tip"));
     changed |= Toggle(I18n::Key("display_missing_skills"), "bpMissingSkills", s.showMissingSkills, I18n::Key("display_missing_skills_tip"));
     changed |= Toggle(I18n::Key("skills_show_granted"), "bpGranted", s.showGrantedSkills, I18n::Key("skills_show_granted_tip"));
+    changed |= Toggle(I18n::Key("display_gemcut"), "bpGemcut", s.showGemcut, I18n::Key("display_gemcut_tip"));
 
     ImGui::Spacing();
     const PluginUi::LabelColumn col({Tr("display_window_mode"), Tr("display_window_hotkey")});

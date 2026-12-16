@@ -1,6 +1,6 @@
 # Build Planner
 
-Current version: 1.0.6
+Current version: 1.0.7
 
 Requires POE2Fixer 366 or newer.
 
@@ -100,6 +100,15 @@ Skills of the build that your character does not have yet are listed in a **Miss
 the window.
 
 ![The Missing skills card beside the game's Skills window](Plugins/BuildPlanner/screenshots/skills-window.jpg)
+
+When you use an **Uncut Support Gem**, a card beside the game's **Gemcutting** window lists the build's
+supports for the skill you select in the window's left column: a plus on the ones to add, an arrow where you have
+another tier socketed, a tick on the ones already socketed. With **All Gems** selected it lists, skill by skill,
+what the build still lacks, and counts the skills of the build your character does not have. The gems themselves are marked in the window: a plus on a gem the build wants, an
+arrow on another tier of one, a tick on one the selected skill has socketed. The game can also filter that window
+by the build itself: write the build to the game's Build Planner on the **Builds** tab (see "The game's own Build
+Planner" below), then pick it in the list at the top of the Gemcutting window. The **Display** tab turns these
+hints off.
 
 The **Build skills** window lists every skill of the build with its support gems, and ticks what your
 character already has. It stays closed until you open it: give it a key on the **Display** tab, or press the

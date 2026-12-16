@@ -12,9 +12,11 @@
 //
 // Sources: memory snapshots of the 0.5.5 client of 2026-11-16; for PoE2 1.0 (2026-12-11) every field
 // the 1.0 executable moved was re-derived from its code, and for client 1.0.0.2.6 (2026-12-12) the
-// passive object's lists and scalars again (+8: a new member before them). The test captures stay
-// 0.5.5 captures: tests/ReaderFixtures.h names their layout. How each field was found, and how to find
-// it again after a patch: docs/OFFSETS.md (section 4 per group; section 6 to ship new values).
+// passive object's lists and scalars again (+8: a new member before them). The group "gemcut" was
+// found on client 1.0.0.4.3 (2026-12-15). The tree, gear and skills captures stay 0.5.5 captures
+// (tests/ReaderFixtures.h names their layout); the Gemcutting captures are of 1.0.0.4.3 and read with
+// these defaults. How each field was found, and how to find it again after a patch: docs/OFFSETS.md
+// (section 4 per group; section 6 to ship new values).
 //
 // Threads: Offsets is a plain value. App loads it once in Start (render thread) and hands copies to
 // the readers; nothing mutates a copy afterwards.
@@ -131,7 +133,24 @@ namespace bp {
     X(supSocketOwnerRow, 0x308, "skills", "support socket element: u32 owner gem's Inventories.dat row")                       \
     X(supSocketOwnerSlot, 0x30C, "skills", "support socket element: u32 owner gem's slot x")                                   \
     X(supSocketIndex, 0x314, "skills", "support socket element: u32 socket index 0..4")                                        \
-    /* ======== end of the gear / skills block ======== */
+    /* ======== end of the gear / skills block ======== */                                                                     \
+    /* ---- the support Gemcutting window (docs/OFFSETS.md section 4.8) ---- */                                                 \
+    X(gemcutWindowSlot, 0x7B8, "gemcut", "UiRootStruct: -> support Gemcutting window (shortcut: validated by its combo box; else a search of the root's children)") \
+    X(gemcutSelectedItem, 0x348, "gemcut", "Gemcutting window: -> entity of the selected skill gem, 0 = All Gems")              \
+    X(gemcutSelectedTab, 0x3D0, "gemcut", "Gemcutting window: -> selected filter tab (a skill tab, or the All Gems tab)")      \
+    X(gemcutTabs, 0x438, "gemcut", "Gemcutting window: -> element whose children are the skill tabs")                         \
+    X(gemcutAllGemsTab, 0x440, "gemcut", "Gemcutting window: -> All Gems tab")                                                 \
+    X(gemcutPlanCombo, 0x448, "gemcut", "Gemcutting window: -> combo box named BuildPlannerComboBox (the window's identity)")  \
+    X(gemcutPlanButton, 0x468, "gemcut", "Gemcutting window: -> Show Build Plan button (the combo box's parent; visible while the game has a build plan)") \
+    X(gemcutTierRows, 0x308, "gemcut", "Gemcutting window: std::vector of tier row elements")                                  \
+    X(gemcutGridScroll, 0x3E0, "gemcut", "Gemcutting window: -> scroll area of the gem grid (the clip of tile marks)")         \
+    X(gemcutColumn, 0x3F8, "gemcut", "Gemcutting window: -> background of the left skill column")                              \
+    X(gemcutTabItem, 0x530, "gemcut", "skill tab: -> its skill gem entity")                                                    \
+    X(gemcutRowTiles, 0x318, "gemcut", "tier row: -> element whose children are the gem tiles")                               \
+    X(gemcutTileSkillGem, 0x510, "gemcut", "gem tile: -> SkillGems.dat row (unaligned pointer)")                              \
+    X(skillGemsBaseItem, 0x00, "gemcut", "SkillGems row: -> BaseItemTypes row (unaligned pointer)")                            \
+    X(baseItemId, 0x00, "gemcut", "BaseItemTypes row: -> UTF-16 Id (a gem's path = Path of Building's gemId)")                \
+    X(skillGemsCraftingLevel, 0xB1, "gemcut", "SkillGems row: u32 CraftingLevel (the tier: 1..5 live, 0 outside the tiers)")
 
 struct Offsets {
 #define BP_OFFSET_MEMBER(name, value, group, comment) uint32_t name = value;

@@ -42,6 +42,9 @@ public:
             // item card (theme::HoverCardBox), which the Skills overlay keeps its socket marks off.
             bp::DrawGearOverlay(m_app);
             bp::DrawSkillsOverlay(m_app);
+            // After the other overlays (it keeps its card off the build item card) and before the
+            // "Build skills" window; it resets and records its card's box (theme::GemcutCardBox).
+            bp::DrawGemcutOverlay(m_app);
             bp::DrawSkillsWindow(m_app);
         });
     }
@@ -86,6 +89,6 @@ extern "C" PLUGIN_API void DestroyPlugin(PluginSDK::Plugin* p) { delete p; }
 POEFIXER_PLUGIN_INFO(
     "BuildPlanner",
     "Build Planner",
-    "1.0.6",
+    "1.0.7",
     "POEFixer",
     "Shows a Path of Building build in the game: the next passive points on the tree, the recommended item on each equipment slot and the skills with their support gems.")
