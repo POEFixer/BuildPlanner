@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.0.8
+
+- Path of Exile 2 patch 1.0.0c: the passive data follows the game, where the Pathfinder's Path Seeker is a multiple choice passive again. A Mobalytics build that still names one of its two old options is imported without that pick, and the import says so.
+
 ## 1.0.7
 
 - New: hints on the game's Gemcutting window (when you use an Uncut Support Gem). A card beside the window lists the build's supports for the skill you select there, or what each skill of the build still lacks on All Gems, and the gems the build wants are marked in the window: plus to add, arrow for another tier of one, tick for one already socketed. The card also says how to let the game itself filter that window by the build. Display tab: "Hints on the Gemcutting window".

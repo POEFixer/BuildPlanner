@@ -1,6 +1,6 @@
 # Build Planner
 
-Current version: 1.0.7
+Current version: 1.0.8
 
 Requires POE2Fixer 366 or newer.
 

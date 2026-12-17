@@ -1,5 +1,5 @@
 {
-  "bp_meta": {"what": "Passives of the game that Path of Building's tree data does not list, and the game's ids of the options of its choice passives", "gameVersion": "1.0.0.2.6", "tables": "PassiveSkills, PassiveSkillQuestStaticRewards, PassiveSkillVariants, PassiveSkillVariantTypes", "questPassives": 19, "questOptions": 15, "choiceOptions": 47, "generator": "tools/make_game_passives.py"},
+  "bp_meta": {"what": "Passives of the game that Path of Building's tree data does not list, and the game's ids of the options of its choice passives", "gameVersion": "1.0.0.5", "tables": "PassiveSkills, PassiveSkillQuestStaticRewards, PassiveSkillVariants, PassiveSkillVariantTypes", "questPassives": 19, "questOptions": 15, "choiceOptions": 45, "generator": "tools/make_game_passives.py"},
   "questPassives": [
     {"id": 7753, "name": "Uhtred's Boon"},
     {"id": 7855, "name": "Tattoo of Ngamahu", "options": [{"id": 28411, "name": "Strength Tattoo of Ngamahu"}, {"id": 47471, "name": "Fire Tattoo of Ngamahu"}]},
@@ -35,7 +35,6 @@
     {"id": 9043, "stringId": "AscendancyShadow2Notable3c", "name": "Target: Cadigan's Forge"},
     {"id": 9710, "stringId": "AscendancyRanger3Notable7_5", "name": "Bleeding Concoction"},
     {"id": 10155, "stringId": "AscendancyWitch1Notable8_3", "name": "Surrender to K'Tash"},
-    {"id": 12795, "stringId": "AscendancyRanger3Notable8_1", "name": "Path of the Sorceress"},
     {"id": 14424, "stringId": "AscendancyWitch1Notable8_2", "name": "Surrender to Ghorr"},
     {"id": 14514, "stringId": "AscendancyDuelist1StyleSelection3Choice2", "name": "Abundance"},
     {"id": 15108, "stringId": "AscendancyShadow2Notable4a", "name": "Maligaro's Perfection"},
@@ -67,7 +66,6 @@
     {"id": 55212, "stringId": "AscendancyDuelist2Notable6d", "name": "Bannerlord of the Ezomyte"},
     {"id": 56331, "stringId": "AscendancyMonk3Notable6_3", "name": "Choice of Life"},
     {"id": 56618, "stringId": "AscendancyRanger3Notable7_3", "name": "Fulminating Concoction"},
-    {"id": 57253, "stringId": "AscendancyRanger3Notable8_3", "name": "Path of the Warrior"},
     {"id": 58379, "stringId": "AscendancyRanger3Notable7_4", "name": "Acidic Concoction"},
     {"id": 59542, "stringId": "AscendancyRanger1Notable2_1", "name": "Far Shot"},
     {"id": 60556, "stringId": "AscendancyWitch1Notable8_1", "name": "Surrender to Beidat"},
