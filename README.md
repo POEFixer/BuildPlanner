@@ -64,7 +64,7 @@ Open the game's passive tree:
 - a **red ring** is a point you have and the build does not: refund it;
 - an **orange ring** is a point you took in another way than the build: with another weapon set, with
   another attribute on a "+5 to any Attribute" point, or with another option on a passive that lets you choose
-  one (Path Seeker, Bannerlord, Lessons in War and the others). A small **I** / **II** / **III** or **S** / **D** / **I**
+  one (Bannerlord, Lessons in War and the others). A small **I** / **II** / **III** or **S** / **D** / **I**
   badge says what the build wants; the tooltip names the option the build picks;
 - the box at the top left sums it up: how many points to take, refund and adjust, your free points, and the
   next notable or keystone with its cost;
@@ -85,7 +85,12 @@ another item for that slot. Hover the slot to see the build's item with its mods
 The **Gear** tab lists the whole gear set for reading outside the game. A unique item must be the same unique;
 a rare or magic item is compared by its base type ("Same base"), and its mods are yours to compare. The
 item card over the game says it the same way: "You wear this item", or "Same base type" with the name of
-the item you wear.
+the item you wear. A ring of the build counts in any ring slot and a charm in any charm slot; the card then
+names the slot ("Worn in another slot").
+
+The equipment hints need the game's mouse and keyboard interface. While you play with a controller nothing is
+drawn over the equipment, and the **Gear** tab says so. The hints of the **Gemcutting** window (below) do not
+work with a controller either.
 
 ![The build's item shown beside an equipment slot of the inventory](Plugins/BuildPlanner/screenshots/equipment.jpg)
 
