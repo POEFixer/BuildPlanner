@@ -1,13 +1,11 @@
-// BuildPlanner - Mobalytics build links
-// Mobalytics.cpp - see Mobalytics.h. Everything here treats the answers as untrusted: every size is
-// bounded (the download cap, a nesting cap checked before the JSON parser runs, the build model's
-// kMax* caps), a value of an unexpected type counts as absent, and no exception leaves the module.
+// See Mobalytics.h. The answers are untrusted: every size is bounded (the download cap, a nesting cap checked
+// before the JSON parser runs, the build model's kMax* caps), a value of an unexpected type counts as absent,
+// and no exception leaves the module.
 #include "Mobalytics.h"
 
 #include <algorithm>
 #include <iterator>
 #include <map>
-#include <memory>
 #include <new>
 #include <unordered_map>
 #include <vector>
@@ -93,8 +91,6 @@ std::string Clip(std::string_view s, size_t max = 40) {
     if (s.size() > max) out += "...";
     return out;
 }
-
-// ---- reading the answer -----------------------------------------------------------------------------
 
 // The member `key` of an object (any type, null included); nullptr when `o` is no object or lacks it.
 const json* Member(const json* o, const char* key) {
@@ -234,8 +230,6 @@ std::vector<uint16_t> Minus(const std::vector<uint16_t>& a, const std::vector<ui
 }
 
 bool Has(const std::vector<uint16_t>& sorted, uint16_t id) { return std::binary_search(sorted.begin(), sorted.end(), id); }
-
-// ---- the import state -------------------------------------------------------------------------------
 
 // What was dropped or not resolved, counted over the whole document; each becomes one warning.
 struct Dropped {
@@ -379,7 +373,7 @@ Who ResolveWho(const json* tags, const std::vector<const json*>& variants, const
     const AscendancyInfo* asc = nullptr;
     const ClassInfo* owner = nullptr;
     if (!w.ascendName.empty()) {
-        // The class's own first (two classes never share an ascendancy name; still, the tag's class wins).
+        // The class's own ascendancies first: the class tag wins should two classes ever share a name.
         for (int pass = 0; pass < 2 && !asc; ++pass) {
             for (const ClassInfo& c : tree->classes) {
                 if ((pass == 0) != (&c == cls)) continue;
@@ -661,7 +655,6 @@ bool Post(const HttpFn& http, const HttpRequest& req, const std::atomic<bool>* c
     if (cancel && cancel->load()) return Failed(r, ImportProblem::Cancelled, "cancelled");
     if (!http) return Failed(r, ImportProblem::MobalyticsDownload, "downloads are not available");
     h = http(req, kMobalyticsMaxBytes, kImportTimeoutMs, cancel);
-    if (h.status > 0) r.httpStatus = h.status;
     if (h.error == "cancelled" || (cancel && cancel->load())) return Failed(r, ImportProblem::Cancelled, "cancelled");
     if (h.Ok()) {
         if (LooksLikeHtml(h.body)) return Failed(r, ImportProblem::MobalyticsFormat, std::string("Mobalytics answered the ") + what + " with a web page");
@@ -685,7 +678,6 @@ bool ImportImpl(const Classified& link, const std::atomic<bool>* cancel, const H
     const DocumentQuery* q = QueryOf(link.kind);
     if (!q) return Failed(r, ImportProblem::Unrecognized, "not a Mobalytics build link");
 
-    // 1. The document.
     HttpResult h;
     if (!Post(http, MobalyticsDocumentRequest(link), cancel, r, h, "build")) return false;
     if (!NestingWithin(h.body, kMobalyticsMaxJsonDepth)) return Failed(r, ImportProblem::MobalyticsFormat, "Mobalytics' answer is nested too deeply");
@@ -765,19 +757,18 @@ bool ImportImpl(const Classified& link, const std::atomic<bool>* cancel, const H
     for (size_t i = 0; i < titles.size(); ++i)
         if (titles[i].empty()) titles[i] = "Variant " + std::to_string(i + 1);
 
-    // 2. Who the build is for (the tags through the tree data).
     std::vector<std::string> notes;
     if (!tree) notes.push_back("the passive tree data is not loaded: the class, the ascendancy and the picks on choice passives were not resolved");
     const Who who = ResolveWho(tags, variants, tree, notes);
 
-    // 3. The stages: one tree, skill set and item set per variant with passives.
+    // The trees first: which variants are kept decides whether the gem list is needed.
     BuildData b;
     b.className = who.className;
     b.ascendName = who.ascendName;
     Dropped drop;
     std::vector<size_t> kept;   // indices into `variants` of the stages
     for (size_t i = 0; i < variants.size(); ++i) {
-        // Over the cap before anything of the variant is read: its jewels never become items.
+        // The cap applies before anything of the variant is read: its jewels never become items.
         if (b.specs.size() >= kMaxSpecs) {
             ++drop.variantsOverCap;
             continue;
@@ -794,7 +785,6 @@ bool ImportImpl(const Classified& link, const std::atomic<bool>* cancel, const H
         return Failed(r, ImportProblem::MobalyticsNoVariants,
                       "none of the build's " + std::to_string(variants.size()) + " variants has passive points");
 
-    // 4. The gem list, when a kept variant has gems; without it gems resolve by name and kind.
     bool anyGems = false;
     for (const size_t i : kept)
         if (const json* g = Arr(Member(variants[i], "skillGems"), "gems"); g && !g->empty()) anyGems = true;
@@ -822,7 +812,6 @@ bool ImportImpl(const Classified& link, const std::atomic<bool>* cancel, const H
         b.itemSets.push_back(ItemSetFrom(variants[i], titles[i], b, drop));
     }
 
-    // 5. Everything dropped, once each.
     if (!drop.emptyVariants.empty()) {
         std::string names;
         for (const std::string& t : drop.emptyVariants) names += (names.empty() ? "\"" : ", \"") + Clip(t) + "\"";

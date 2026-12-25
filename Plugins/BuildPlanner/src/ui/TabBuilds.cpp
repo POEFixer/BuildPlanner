@@ -1,10 +1,9 @@
-// BuildPlanner - the Builds tab
+// TabBuilds.cpp - the Builds tab: the import row, the saved builds, the stages with their skill set and gear
+// set, and the card of the game's own Build Planner.
 // BP_TESTS_EXCLUDE: ImGui + the plugin SDK; not built into tests/.
-// TabBuilds.cpp - the Builds tab: the import row, the saved builds, the stages with
-// their skill set and gear set, and the card of the game's own Build Planner.
 //
-// Every action that changes the store or the selection is collected while a card draws and applied
-// after its last read: App's accessors (Active(), Store()) are only valid until the next mutating call.
+// Every action that changes the store or the selection is collected while a card draws and applied after its
+// last read: App's accessors (Active(), Store()) are only valid until the next mutating call.
 #include <string>
 #include <vector>
 
@@ -19,7 +18,7 @@ using I18n::Tr;
 using I18n::TrF;
 using I18n::TrId;
 
-// UI-only state of this tab (DrawSettings context; never an ImGui id or a pointer into the App).
+// UI-only state of this tab (Ui.h: never an ImGui id or a pointer into the App).
 std::string g_input;              // the import field: a link being typed, never a whole code
 size_t g_inputLen = 0;            // its length on the previous frame (a jump = a paste)
 std::string g_renameId;           // the build being renamed, "" = none
@@ -32,15 +31,25 @@ constexpr size_t kFieldKeepBytes = 2048;
 // A field that grew by more than this in one frame was pasted into, not typed.
 constexpr size_t kPasteJump = 16;
 
-void SendToImporter(App& app, std::string text) {
-    if (!app.StartImport(std::move(text))) return;
-    // The field may be active (Enter, Ctrl+V): an active field keeps its own copy of the text.
-    ImGui::ClearActiveID();
+// Empties the import field; `field` = its id in this frame. A field that has the keyboard (Ctrl+V)
+// edits a copy of its own: that copy goes first, because ImGui writes an edited field's text back into
+// g_input once more in the frame after the field is left.
+void ClearImportField(ImGuiID field) {
+    if (ImGui::GetActiveID() == field) {
+        if (ImGuiInputTextState* state = ImGui::GetInputTextState(field)) state->ClearText();
+        ImGui::ClearActiveID();
+    }
     g_input.clear();
     g_inputLen = 0;
 }
 
-// ---- import ---------------------------------------------------------------------------------
+// Hands `text` to the importer, now or (another task is running) as soon as it can take it. A text it
+// refuses stays in the field to be corrected, unless it is too long to be a link.
+void SendToImporter(App& app, std::string text, ImGuiID field) {
+    if (app.ImportWhenFree(std::move(text)) || g_input.size() > kFieldKeepBytes) ClearImportField(field);
+}
+
+// ---- import ----
 
 void ImportCard(App& app) {
     const sui::Card card("##bp_import");
@@ -52,8 +61,7 @@ void ImportCard(App& app) {
     const char* importLabel = TrId("import_button");
     const float buttonsW = PluginUi::ButtonWidth(pasteLabel) + PluginUi::ButtonWidth(importLabel) + style.ItemSpacing.x * 2.0f;
     const float avail = ImGui::GetContentRegionAvail().x;
-    // The field shares the line with its buttons while its hint (what to do here) still shows whole;
-    // else the buttons go below it.
+    // The field shares the line with its buttons while its hint still shows whole; else they go below it.
     const float hintW = ImGui::CalcTextSize(Tr("import_hint")).x + style.FramePadding.x * 2.0f + sui::Em() * 0.5f;
     const bool oneLine = avail - buttonsW >= (std::max)(sui::Em() * 12.0f, hintW);
     // A hint too long even for the whole line (a long translation on a narrow page) cannot wrap
@@ -64,19 +72,14 @@ void ImportCard(App& app) {
     bool start = false;
     ImGui::SetNextItemWidth(oneLine ? avail - buttonsW : -FLT_MIN);
     if (PluginUi::InputString("##bpImportText", hintInField ? Tr("import_hint") : "", g_input, ImGuiInputTextFlags_EnterReturnsTrue))
-        start = !busy;
+        start = !busy || !g_input.empty();   // while another task runs a text waits, and an empty field is not worth a message
+    const ImGuiID field = ImGui::GetItemID();
     const bool edited = ImGui::IsItemEdited();
     PluginUi::Tip(Tr("import_field_tip"));
     if (edited && g_input.size() > g_inputLen + kPasteJump) {
-        // Pasted into the field: a link or a code starts the import by itself, and anything too long
-        // to be a link leaves the box at once (a 200 KB code must never sit in a text field).
-        const bool importable = StartsImport(ClassifyInput(g_input).kind);
-        if (!busy && (importable || g_input.size() > kFieldKeepBytes)) {
-            start = true;
-        } else if (g_input.size() > kFieldKeepBytes) {
-            ImGui::ClearActiveID();
-            g_input.clear();
-        }
+        // Pasted into the field: a link or a code starts the import by itself, and anything too long to be a
+        // link leaves the box at once (a 200 KB code must never sit in a text field).
+        if (g_input.size() > kFieldKeepBytes || StartsImport(ClassifyInput(g_input).kind)) start = true;
     }
     g_inputLen = g_input.size();
 
@@ -86,8 +89,7 @@ void ImportCard(App& app) {
     {
         const sui::Disabled disabled(busy);
         if (ImGui::Button(pasteLabel)) {
-            // The clipboard goes straight to the importer: whatever it holds, the result line says
-            // what it was and what to do.
+            // Whatever the clipboard holds, the result line says what it was and what to do.
             const char* clip = ImGui::GetClipboardText();
             pasted = clip ? clip : "";
             havePasted = true;
@@ -105,7 +107,15 @@ void ImportCard(App& app) {
     if (app.RunningJob() == JobKind::Import) {
         PluginUi::StatusPill(Tr("import_busy_pill"), sui::AccentColor());
         ImGui::SameLine();
-        if (PluginUi::SubtleButton(TrId("common_cancel"))) app.CancelJob();
+        if (PluginUi::SubtleButton(TrId("common_cancel"))) {
+            app.CancelJob();
+            app.DropWaitingImport();
+        }
+        PluginUi::Tip(Tr("import_cancel_tip"));
+    } else if (app.ImportWaiting()) {
+        // Why nothing happens yet; the result of an earlier import would read as this one's.
+        PluginUi::Hint(Tr("common_busy"));
+        if (PluginUi::SubtleButton(TrId("common_cancel"))) app.DropWaitingImport();
         PluginUi::Tip(Tr("import_cancel_tip"));
     } else if (busy && app.Note(JobKind::Import).text.empty()) {
         PluginUi::Hint(Tr("common_busy"));
@@ -113,11 +123,11 @@ void ImportCard(App& app) {
         sui::NoteLine(app.Note(JobKind::Import));
     }
 
-    if (havePasted) SendToImporter(app, std::move(pasted));
-    else if (start) SendToImporter(app, g_input);
+    if (havePasted) SendToImporter(app, std::move(pasted), field);
+    else if (start) SendToImporter(app, g_input, field);
 }
 
-// ---- saved builds ---------------------------------------------------------------------------
+// ---- saved builds ----
 
 // A radio-like marker in front of a build's name: a ring, filled for the selected build.
 void SelectMarker(bool selected) {
@@ -138,8 +148,8 @@ std::string ClassText(const StoredBuild& b) {
     return b.ascendName.empty() ? b.className : b.className + " / " + b.ascendName;
 }
 
-// builds.json was there at the start but could not be used: the list is empty (or starts anew) and
-// the user must know why, and that the file is not lost (BuildStore.h StoreFileVerdict).
+// builds.json was there at the start but could not be used: the user must know why the list is empty, and that
+// the file is not lost (BuildStore.h StoreFileVerdict).
 void StoreFileNotice(const BuildStore& store) {
     switch (store.PendingFileVerdict()) {
     case StoreFileVerdict::Unusable: sui::WarnLine(Tr("builds_file_unusable")); break;
@@ -152,7 +162,6 @@ void SavedBuildsCard(App& app) {
     const sui::Card card("##bp_saved");
     const BuildStore& store = app.Store();
     if (store.builds.empty()) {
-        // First run: what to do, step by step, instead of an empty list.
         PluginUi::Heading(ICON_FA_CIRCLE_PLAY, Tr("start_title"));
         StoreFileNotice(store);
         const float numberW = sui::StepNumberWidth();
@@ -256,7 +265,6 @@ void SavedBuildsCard(App& app) {
     }
     if (g_renameRefused) sui::WarnLine(Tr("builds_rename_refused"));
 
-    // The selected build's origin, under the table (also where the import date goes on a narrow page).
     if (const StoredBuild* b = store.Find(selected)) {
         const std::string facts = TrF("builds_facts", {{"date", sui::DateText(b->importedAt)},
                                                        {"trees", std::to_string(b->specs.size())},
@@ -291,7 +299,7 @@ void SavedBuildsCard(App& app) {
     }
 }
 
-// ---- stages ---------------------------------------------------------------------------------
+// ---- stages ----
 
 const char* StageHowText(StageHow how) {
     switch (how) {
@@ -305,8 +313,8 @@ const char* StageHowText(StageHow how) {
     return "";
 }
 
-// The set the automatic rule gives a stage (Loadouts.h ResolveSets without the user's override):
-// the stage's link, else Path of Building's active set, else the first one.
+// The set a stage gets without the user's override (Loadouts.h ResolveSets): its link, else Path of
+// Building's active set, else the first one.
 int AutomaticSet(int link, int pobActive, int count) {
     if (count <= 0) return -1;
     if (link >= 0 && link < count) return link;
@@ -341,8 +349,8 @@ SetChoice MakeSetChoice(const SetList& sets, int pinned, int automatic, const ch
     return c;
 }
 
-// Draws the combo (the caller placed its label and width). Returns the new pin (-1 = automatic) in
-// *pin and true when the user chose something.
+// The caller placed the label and the width. True when the user chose something: *pin = the new pin (-1 =
+// automatic).
 bool SetCombo(const char* id, const SetChoice& c, int* pin) {
     int value = c.value;
     const sui::Disabled none(!c.any);
@@ -370,7 +378,7 @@ void StagesCard(App& app) {
     }
 
     const float numW = sui::MaxTextWidth({"#", "00"});
-    // Points as the player spends them, the ascendancy's in brackets ("113 (+8)", Stage::ascPoints).
+    // "113 (+8)": the ascendancy's points in brackets (Stage::ascPoints).
     const float pointsW = sui::MaxTextWidth({Tr("stages_col_points"), "000 (+00)"});
     const float stateW = (std::max)(ImGui::CalcTextSize(Tr("stages_col_state")).x,
                                     (std::max)(sui::PillSize(Tr("stages_state_done")).x,
@@ -419,13 +427,11 @@ void StagesCard(App& app) {
     }
     PluginUi::Hint(Tr("stages_click_hint"));
     {
-        // The way back from a clicked stage; there is nothing to undo while the plugin chooses.
         const sui::Disabled disabled(!pinned);
         if (PluginUi::SubtleButton(TrId("stages_automatic"))) pinStage = -1;
         PluginUi::Tip(Tr("stages_automatic_tip"));
     }
 
-    // Which skill set and gear set go with the stage.
     ImGui::Spacing();
     const Stage* stage = a.StageInfo();
     const PluginUi::LabelColumn col({Tr("stages_skill_set"), Tr("stages_gear_set")});
@@ -438,8 +444,8 @@ void StagesCard(App& app) {
         MakeSetChoice(build->itemSets, build->selectedItemSet,
                       AutomaticSet(stage ? stage->itemSet : -1, build->activeItemSet, static_cast<int>(build->itemSets.size())),
                       I18n::Key("common_gear_set_n"), I18n::Key("stages_no_gear_sets"));
-    // Both combos are as wide as the longest title of either needs: a set's name is never cut while
-    // the page has the room, and the two line up.
+    // Both combos are as wide as the longest title of either needs: no name is cut while the page has the room,
+    // and the two line up.
     const float comboW = (std::max)(sui::ComboWidthFor(skillChoice.items.data(), static_cast<int>(skillChoice.items.size())),
                                     sui::ComboWidthFor(gearChoice.items.data(), static_cast<int>(gearChoice.items.size())));
     int pin = -1;
@@ -460,10 +466,15 @@ void StagesCard(App& app) {
     else if (pinGear != -2) app.PinItemSet(pinGear);
 }
 
-// ---- the game's own Build Planner -----------------------------------------------------------
+// ---- the game's own Build Planner ----
+
+// With a followed build, and also without one while the file the plugin wrote is still there: the game goes on
+// showing it, and only this card can remove it (the last result line then stays until the next start).
+bool ShowsBuildFileCard(const App& app) {
+    return app.Active().build != nullptr || !app.Config().buildFileName.empty() || !app.Note(JobKind::WriteBuildFile).text.empty();
+}
 
 void BuildFileCard(App& app) {
-    if (!app.Active().build) return;
     const sui::Card card("##bp_buildfile");
     PluginUi::Heading(ICON_FA_FILE_EXPORT, Tr("buildfile_title"), Tr("buildfile_help"));
     PluginUi::Hint(Tr("buildfile_intro"));
@@ -476,7 +487,7 @@ void BuildFileCard(App& app) {
     bool doWrite = false, doRemove = false;
     const float right = theme::LineRight();
     {
-        const sui::Disabled disabled(busy);
+        const sui::Disabled disabled(busy || !app.Active().build);   // no stage to write
         if (ImGui::Button(writeLabel)) doWrite = true;
         PluginUi::Tip(Tr("buildfile_write_tip"));
     }
@@ -517,6 +528,8 @@ void DrawTabBuilds(App& app) {
     if (app.Active().build) {
         ImGui::Spacing();
         StagesCard(app);
+    }
+    if (ShowsBuildFileCard(app)) {
         ImGui::Spacing();
         BuildFileCard(app);
     }

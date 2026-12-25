@@ -2,21 +2,12 @@
 // GearReader.cpp - see GearReader.h. Reads the game READ-ONLY through IGame; every count, pointer and
 // float that comes from the game is checked before it is used.
 //
-// Rules this file adds to the header's contract (tools/make_fixture.py record_gear mirrors the reads):
-//   - Discovery: UiFind(panel, "build_planner_indicator", depth 3, hidden too); a slot element is an
-//     indicator's parent; of the containers holding slot elements the one with the most wins (the
-//     inventory panel's equipment container). A slot binds when [+uiInventoryPtr] is a plausible
-//     object, [+uiSlotCell] fits [inventory + invBoxes], GearSlotFromDatRow names a GearSlot and the
-//     host's InvGet(hostId).address, when published, is that inventory. The bindings live for the
-//     area: any failed read fails the discovery (ReadFailed, retried), and two passes must agree.
-//   - Items: per bound slot, the slot element is re-read (still readable, still bound to the same
-//     inventory: else the slots are rediscovered at once), then the inventory's item covering the
-//     slot's cell, ItemRead (a "Metadata/Items/" path), ItemEnglishName only when the item changed,
-//     the item element (the child pointing at that entity) and its tooltip ([+itemElTooltip] whose
-//     parent is the item element). A failed read keeps the last items and retries on the next tick;
-//     three failed reads in a row drop the slots (ReadFailed) and discovery retries on its timer.
-//   - The tooltip source (the game's UI manager) is looked up when the area changes and
-//     checked again every 2 s; ReadGameTooltip / ReadTooltipOf (shared by the three readers) live here.
+// tools/make_fixture.py (record_gear, tooltip_of) mirrors these reads: a read added here is missing in the
+// captures until it is added there. What the header does not say:
+//   - Items: a slot element that no longer reads, or is bound to another inventory, rediscovers the slots
+//     at once. Any other failed read keeps the last items and retries on the next tick; three failed reads
+//     in a row drop the slots (ReadFailed) and discovery retries on its timer.
+//   - ReadGameTooltip / ReadTooltipOf, shared by all readers, live here.
 #include "GearReader.h"
 
 #include <algorithm>
@@ -31,9 +22,10 @@ constexpr int kFindDepth = 3;
 constexpr int kFindMaxResults = 64;
 constexpr size_t kMaxSlotChildren = 16;
 constexpr int64_t kItemsOpenMs = 250, kItemsClosedMs = 2000;
+constexpr int64_t kItemAskOpenMs = 2000, kItemAskClosedMs = 10000;   // see ItemKey
+constexpr int64_t kNamesMs = 2000;            // English names the host could not tell are asked again after this
 constexpr int kMaxItemFailures = 3;
 constexpr float kMaxCoord = 1e6f;
-// The game's tooltip.
 constexpr int64_t kTooltipSourceMs = 2000;    // how often the watcher checks the UI manager again
 constexpr size_t kMaxTooltipEntries = 4;      // more tooltips on one element: not a tooltip vector
 constexpr uint32_t kMaxTooltipStride = 0x100;
@@ -77,6 +69,12 @@ bool SameItems(const GearState& a, const GearState& b) {
 
 enum class ItemsResult : uint8_t { Ok, BindingLost, ReadFailed };
 
+// Is every name there that an item of this rarity has? An item caught while the game still builds it may lack one.
+bool WholeAnswer(const ItemInfo& i) {
+    const bool named = i.rarity == Rarity::Rare || i.rarity == Rarity::Unique;
+    return !i.baseName.empty() && i.uniqueName.empty() != named;
+}
+
 bool SaneTooltipRect(const Rect& r) {
     return r.ok && std::isfinite(r.x) && std::isfinite(r.y) && std::isfinite(r.w) && std::isfinite(r.h) && r.w >= 1.0f &&
            r.h >= 1.0f && r.w <= kMaxTooltipPx && r.h <= kMaxTooltipPx && std::fabs(r.x) <= kMaxTooltipPx &&
@@ -100,8 +98,8 @@ Rect Union(const Rect& a, const Rect& b) {
     return u;
 }
 
-// The manager's hovered element, tooltip owner and mouse: one read when the fields lie close
-// together (they do on the reference client: 0x698 .. 0x768), else four.
+// The manager's hovered element, tooltip owner and mouse: one read when the fields lie close together
+// (the shipped offsets do), else four.
 // The span is computed in 64 bits: an offset near 0xFFFFFFFF (config/offsets.json) would wrap
 // `offset + 8` in 32 bits to a small end, pass the span test and copy from ~4 GB past `block`.
 bool ReadHover(IGame& g, const TooltipSource& s, GameHover& h) {
@@ -249,7 +247,7 @@ bool ReadInventoryItems(IGame& g, const Offsets& o, uint64_t inv, int boxesX, in
         if (!PlausibleObject(entity)) return false;
         if (start[0] < 0 || start[1] < 0 || end[0] <= start[0] || end[1] <= start[1] || end[0] > boxesX || end[1] > boxesY)
             return false;
-        out.push_back({p, entity, start[0], start[1], end[0] - start[0], end[1] - start[1]});
+        out.push_back({entity, start[0], start[1], end[0] - start[0], end[1] - start[1]});
     }
     std::sort(out.begin(), out.end(), [](const InvCellItem& a, const InvCellItem& b) { return a.y != b.y ? a.y < b.y : a.x < b.x; });
     return true;
@@ -262,9 +260,22 @@ struct SlotBind {
     bool operator==(const SlotBind&) const = default;
 };
 
+// What the host's last answer about a slot's item stands on. ItemRead costs over a hundred game reads per
+// item, so the answer is kept while the entity, its EntityDetails and the inventory's request counter (read
+// before the answer) are the same. It is asked again after a while all the same: that the counter moves when
+// a worn item is changed in place is not proven.
+struct ItemKey {
+    uint64_t entity = 0, details = 0;
+    int32_t counter = 0;
+    int64_t askedMs = 0;
+    bool keep = false;   // the key was read and the answer names everything
+};
+
 struct GearWork {
     GearState cur;                                  // what the next Publish compares (serials unset)
     std::array<SlotBind, kGearSlotCount> bind{};
+    std::array<ItemKey, kGearSlotCount> keys{};     // of cur.slots[i].item
+    int64_t lastNamesMs = 0;                        // the last time an English name came back empty
     bool needDiscovery = true;
     bool haveArea = false;
     bool itemsDue = true;                           // read the items on the next tick whatever the period
@@ -283,6 +294,7 @@ struct GearReaderImpl {
     static void DropSlots(GearReader& r) {
         GearWork& w = Work(r);
         w.bind = {};
+        w.keys = {};
         w.itemFailures = 0;
         GearState& s = w.cur;
         s.found = false;
@@ -421,12 +433,21 @@ struct GearReaderImpl {
         return te.valid && te.parent == itemEl ? tt : 0;
     }
 
-    static ItemsResult ReadItems(GearReader& r) {
+    static ItemsResult ReadItems(GearReader& r, int64_t now) {
         IGame& g = r.m_game;
         const Offsets& o = r.m_off;
         GearWork& w = Work(r);
         std::array<GearSlotState, kGearSlotCount> next = w.cur.slots;
-        std::vector<std::pair<uint64_t, std::vector<InvCellItem>>> invs;   // read once per call
+        std::array<ItemKey, kGearSlotCount> keys = w.keys;
+        const int64_t askMs = w.cur.panelOpen ? kItemAskOpenMs : kItemAskClosedMs;
+        const bool namesDue = now - w.lastNamesMs >= kNamesMs || now < w.lastNamesMs;
+        struct Inv {
+            uint64_t address = 0;
+            bool counted = false;
+            int32_t counter = 0;
+            std::vector<InvCellItem> items;
+        };
+        std::vector<Inv> invs;   // read once per call
         for (size_t i = 0; i < kGearSlotCount; ++i) {
             const SlotBind& b = w.bind[i];
             if (b.element == 0) continue;
@@ -434,15 +455,17 @@ struct GearReaderImpl {
             const UiElem se = g.UiRead(b.element);
             if (!se.valid || g.Ptr(b.element + o.uiInventoryPtr) != b.inventory) return ItemsResult::BindingLost;
             st.visible = se.visible;
-            auto it = std::find_if(invs.begin(), invs.end(), [&](const auto& e) { return e.first == b.inventory; });
+            auto it = std::find_if(invs.begin(), invs.end(), [&](const Inv& e) { return e.address == b.inventory; });
             if (it == invs.end()) {
-                std::vector<InvCellItem> items;
-                if (!ReadInventoryItems(g, o, b.inventory, b.boxesX, b.boxesY, items)) return ItemsResult::ReadFailed;
-                invs.emplace_back(b.inventory, std::move(items));
+                Inv inv;
+                inv.address = b.inventory;
+                inv.counted = g.Get(b.inventory + o.invRequestCounter, inv.counter);
+                if (!ReadInventoryItems(g, o, b.inventory, b.boxesX, b.boxesY, inv.items)) return ItemsResult::ReadFailed;
+                invs.push_back(std::move(inv));
                 it = invs.end() - 1;
             }
             uint64_t entity = 0;
-            for (const InvCellItem& item : it->second)
+            for (const InvCellItem& item : it->items)
                 if (b.cellX >= item.x && b.cellX < item.x + item.w && b.cellY >= item.y && b.cellY < item.y + item.h) {
                     entity = item.entity;
                     break;
@@ -451,21 +474,38 @@ struct GearReaderImpl {
                 st.item = EquippedItem{};
                 st.itemElement = 0;
                 st.tooltipElement = 0;
+                keys[i] = ItemKey{};
                 continue;
             }
-            const ItemInfo info = g.ItemRead(entity);
-            if (!info.valid || !StartsWith(info.path, "Metadata/Items/")) return ItemsResult::ReadFailed;
-            EquippedItem item;
-            item.present = true;
-            item.entity = entity;
-            item.path = info.path;
-            item.baseName = info.baseName;
-            item.uniqueName = info.uniqueName;
-            item.rarity = info.rarity;
+            const uint64_t details = g.Ptr(entity + o.entityDetails);
+            const ItemKey& key = keys[i];
             const EquippedItem& was = st.item;
-            const bool sameItem = was.present && was.entity == entity && was.path == item.path &&
-                                  was.uniqueName == item.uniqueName && was.rarity == item.rarity;
-            item.englishName = sameItem ? was.englishName : g.ItemEnglishName(entity);
+            EquippedItem item;
+            bool sameItem = false;
+            if (key.keep && was.present && key.entity == entity && key.details == details && it->counted &&
+                key.counter == it->counter && now >= key.askedMs && now - key.askedMs < askMs) {
+                item = was;
+                sameItem = true;
+            } else {
+                const ItemInfo info = g.ItemRead(entity);
+                if (!info.valid || !StartsWith(info.path, "Metadata/Items/")) return ItemsResult::ReadFailed;
+                item.present = true;
+                item.entity = entity;
+                item.path = info.path;
+                item.baseName = info.baseName;
+                item.uniqueName = info.uniqueName;
+                item.rarity = info.rarity;
+                sameItem = was.present && was.entity == entity && was.path == item.path && was.uniqueName == item.uniqueName &&
+                           was.rarity == item.rarity;
+                keys[i] = {entity, details, it->counter, now, it->counted && PlausibleObject(details) && WholeAnswer(info)};
+            }
+            // The host answers "" while it cannot tell (its item table is not loaded yet): no name to keep.
+            if (sameItem && (!was.englishName.empty() || !namesDue)) {
+                item.englishName = was.englishName;
+            } else {
+                item.englishName = g.ItemEnglishName(entity);
+                if (item.englishName.empty()) w.lastNamesMs = now;
+            }
             uint64_t itemEl = 0;
             const std::vector<uint64_t> kids = g.UiChildren(b.element);
             for (size_t k = 0; k < kids.size() && k < kMaxSlotChildren; ++k)
@@ -478,6 +518,7 @@ struct GearReaderImpl {
             st.item = std::move(item);
         }
         w.cur.slots = next;
+        w.keys = keys;
         w.cur.itemsKnown = true;
         return ItemsResult::Ok;
     }
@@ -510,7 +551,7 @@ struct GearReaderImpl {
             }
             r.m_lastItemsMs = now;
             w.itemsDue = false;
-            const ItemsResult res = ReadItems(r);
+            const ItemsResult res = ReadItems(r, now);
             if (res == ItemsResult::Ok) {
                 w.itemFailures = 0;
                 return;
@@ -575,14 +616,17 @@ std::shared_ptr<const GearState> GearReader::Tick(const WatchTick& t) {
             w.sourceDue = true;
             m_retry.Kick();
         }
+        const uint64_t root = m_game.GameUiRoot();
         if (w.sourceDue || t.nowMs - w.lastSourceMs >= kTooltipSourceMs || t.nowMs < w.lastSourceMs) {
-            s.tooltipSource = FindTooltipSource(m_game, m_off, m_game.GameUiRoot());
+            s.tooltipSource = FindTooltipSource(m_game, m_off, root);
             w.lastSourceMs = t.nowMs;
             w.sourceDue = false;
         }
+        // Only a child of the GameUI is the inventory panel: with a controller the host answers the GameUI
+        // itself, which is visible all the time.
         const uint64_t panel = m_game.InventoryPanelRoot();
-        const UiElem pe = PlausibleObject(panel) ? m_game.UiRead(panel) : UiElem{};
-        if (!pe.valid) {
+        const UiElem pe = PlausibleObject(panel) && panel != root ? m_game.UiRead(panel) : UiElem{};
+        if (!pe.valid || pe.parent != root) {
             GearReaderImpl::DropSlots(*this);
             s.problem = GearProblem::NoPanel;
             s.panel = 0;

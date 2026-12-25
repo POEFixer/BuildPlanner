@@ -1,5 +1,20 @@
 # Changelog
 
+## 1.0.9
+
+- Path of Exile 2 1.0.1: the current passive tree and gems. Passives of a Stormweaver or a Pathfinder that were shown as "cannot be reached" are planned again.
+- "Update tree data" works again. Tree data you downloaded under an older version gives way to the newer data this version brings.
+- Master at Arms: the passives a Path of Building build takes with the third weapon set are imported. Import such a build again to get them. A Weapon Mastery taken with another weapon set than the build is marked.
+- Quest-reward passives are never marked to take or to refund. A build that lists them, or a passive a game patch removed, no longer holds the automatic stage.
+- The passive tree hints no longer miss passives, follow passives that an item grants, and come back at once after a refund.
+- Skills: two groups of the same skill, and meta gems such as Cast on Critical and Blasphemy, are matched correctly. One gem that could not be read no longer hides all skills for the area.
+- Charms count in any charm slot. With a controller the warning "The equipment slots were not recognized" no longer stands over the game.
+- A code pasted with Ctrl+V is imported once, and one pasted during another task waits its turn. A download cut off by the connection is reported as a connection problem.
+- "Keep it updated" no longer writes another stage during loading screens, and the file written for the game's Build Planner can be removed after its build was deleted.
+- The "Build skills" window no longer opens while its key is being set or typed.
+- Your settings and the followed build are kept when their file is locked or damaged at the start.
+- Fixed a rare crash when the plugin was turned off, updated or reloaded during a download. Saving builds no longer makes the overlay stutter.
+
 ## 1.0.8
 
 - Path of Exile 2 patch 1.0.0c: the passive data follows the game, where the Pathfinder's Path Seeker is a multiple choice passive again. A Mobalytics build that still names one of its two old options is imported without that pick, and the import says so.

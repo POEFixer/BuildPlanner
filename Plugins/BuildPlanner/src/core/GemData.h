@@ -1,14 +1,14 @@
 #pragma once
-// BuildPlanner - the gem table (data/gems.json)
 // GemData.h - the bundled gem table (data/gems.json, made by tools/make_gems.py from Path of Building's
 // Gems.lua and Skills/*.lua): gem id -> English name, support or not, colour. Pure, no SDK.
 //
-// data/gems.json (written by tools/make_gems.py; the reader below is the contract):
-//   { "bp_meta": { "source": "...", "commit": "...", "count": 967 },
-//     "gems": [ { "id": "Metadata/Items/Gems/SkillGemFireball", "variant": "Fireball",
+// data/gems.json (the reader below is the contract):
+//   { "bp_meta": { "source": "...", "commit": "...", "count": n },     (where it came from; not read)
+//     "gems": [ { "id": "Metadata/Items/Gem/SkillGemFireball", "variant": "Fireball",
 //                 "name": "Fireball", "support": false, "color": "int", "skill": "FireballPlayer",
 //                 "family": "Fireball" }, ... ] }
 //   "color": "str" | "dex" | "int" | "none". "variant", "skill" and "family" may be absent.
+//   "meta": true only on a meta gem (GemInfo::meta); absent = false.
 //   "actives": 0..kMaxGemActives (GemInfo::activeSkills), written only where it is not the default
 //   (support ? 0 : 1); a row with another value or type is skipped.
 //   "family" is Path of Building's `gemFamily`. Its `Tier` field is NOT written: that is the level
@@ -16,18 +16,17 @@
 //
 // Tiers of support gems (the "Other tier" of the skill hints): "Multishot I" and "Multishot II" are two
 // tiers of one gem. The family alone does not say so: "Additional Projectiles" holds Multishot I / II AND
-// Wildshards I / II, which are different gems (44 of the 134 support families with several gems mix
-// gems like that). So a gem's tier is the roman numeral its English name ends with (GemInfo::tier,
-// SplitGemTier) and two gems are tiers of one gem when the names without the numeral are equal
-// (GemInfo::tierBase) and the families do not contradict: SameGemOtherTier.
-// Some supports name their FIRST tier without a numeral while the next one has it ("Pin" and "Pin II";
-// also Armour Break, Bounty, Open Wound and Practical Magic in Gems.lua of 1.0, eight others such as
-// Living Lightning in 0.5, which 1.0 names "Living Lightning I"). So Parse gives a gem without a numeral
-// tier 1 (tierBase = its name) when the table also holds a gem of the same kind (support or not) named
-// exactly "<that name> II"; every other gem without a numeral keeps tier 0. The kind matters: the ACTIVE
-// gem "Impaling Blade" is the skill the support "Impaling Blade II" triggers, not its first tier. A tier
-// renamed without a numeral ("Master's Will", Bidding III in 0.5) has no tier: names decide. SplitGemTier
-// itself (the name-only fallback without the table) stays strict: "Pin" alone has no tier.
+// Wildshards I / II, which are different gems, and many families mix gems like that. So a gem's tier is
+// the roman numeral its English name ends with (GemInfo::tier, SplitGemTier) and two gems are tiers of one
+// gem when the names without the numeral are equal (GemInfo::tierBase) and the families do not contradict:
+// SameGemOtherTier.
+// Some supports name their FIRST tier without a numeral while the next one has it ("Pin" and "Pin II").
+// So Parse gives a gem without a numeral tier 1 (tierBase = its name) when the table also holds a gem of
+// the same kind (support or not) named exactly "<that name> II"; every other gem without a numeral keeps
+// tier 0. The kind matters: the ACTIVE gem "Impaling Blade" is the skill the support "Impaling Blade II"
+// triggers, not its first tier. A tier renamed without a numeral ("Master's Will", the third Bidding) has
+// no tier: names decide. SplitGemTier itself (the name-only fallback without the table) stays strict:
+// "Pin" alone has no tier.
 //
 // Ids: Path of Building and the game write both "Metadata/Items/Gems/..." and "Metadata/Items/Gem/...".
 // Every lookup here goes through NormalizeGemId, so the two spellings are one gem.
@@ -51,6 +50,9 @@ struct GemInfo {
     std::string name;        // English display name
     std::string skillId;     // granted effect id, "" unknown
     bool support = false;
+    // A meta gem (Path of Building's tag): a skill gem whose sockets hold other skills (Cast on Critical,
+    // Blasphemy, the Invocations). In a build's group it is the skill gem, the others sit in its sockets.
+    bool meta = false;
     Attr color = Attr::None;
     std::string family;      // Path of Building's gemFamily ("Additional Projectiles"), "" unknown
     int tier = 0;            // the roman numeral the name ends with: "Multishot II" -> 2; 1 for a name
@@ -92,8 +94,6 @@ public:
 
     bool Empty() const { return m_gems.empty(); }
     size_t Size() const { return m_gems.size(); }
-    const std::string& Source() const { return m_source; }   // bp_meta.source, "" unknown
-    const std::string& Commit() const { return m_commit; }
 
     // By id (either spelling). With a variantId the row of that variant when there is one, else the
     // id's first row. nullptr when unknown.
@@ -116,7 +116,6 @@ private:
     std::unordered_map<std::string, uint32_t> m_byNameKind[2];       // [support] lower-case name -> row (kNoIndex = ambiguous)
     std::unordered_map<std::string, uint32_t> m_bySkill;
     std::unordered_map<std::string, uint32_t> m_bySkillLower;        // lower-case skill id -> row (kNoIndex = ambiguous)
-    std::string m_source, m_commit;
 };
 
 // Reads data/gems.json (at most 8 MiB) and parses it. false with `error` otherwise. Never throws.

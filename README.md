@@ -1,13 +1,13 @@
 # Build Planner
 
-Current version: 1.0.8
+Current version: 1.0.9
 
 Requires POE2Fixer 366 or newer.
 
 Shows a Path of Building build inside Path of Exile 2, where you need it:
 
 - on the **passive tree**: which points to take next, numbered in a real order, what to refund, and which
-  points the build takes with Weapon Set I or II or with another attribute than you chose;
+  points the build takes with Weapon Set I, II or III or with another attribute than you chose;
 - on your **equipment**: hover a slot in the inventory to see the item the build wears there, next to the game's
   own tooltip, and a small mark on every slot that tells whether you already wear it;
 - on your **skills**: every skill of the build with its support gems, as marks on the game's Skills window
@@ -64,7 +64,7 @@ Open the game's passive tree:
 - a **red ring** is a point you have and the build does not: refund it;
 - an **orange ring** is a point you took in another way than the build: with another weapon set, with
   another attribute on a "+5 to any Attribute" point, or with another option on a passive that lets you choose
-  one (Path Seeker, Bannerlord, Lessons in War and the others). A small **I** / **II** or **S** / **D** / **I**
+  one (Path Seeker, Bannerlord, Lessons in War and the others). A small **I** / **II** / **III** or **S** / **D** / **I**
   badge says what the build wants; the tooltip names the option the build picks;
 - the box at the top left sums it up: how many points to take, refund and adjust, your free points, and the
   next notable or keystone with its cost;

@@ -1,11 +1,9 @@
-// BuildPlanner - the settings page
+// SettingsUi.cpp - the settings page: the tab bar; every tab's page ends with the Diagnostics card.
 // BP_TESTS_EXCLUDE: ImGui + the plugin SDK; not built into tests/.
-// SettingsUi.cpp - the settings page: the tab bar (Builds | Passives | Gear | Skills |
-// Display); every tab's page ends with the Diagnostics card.
 //
-// Exceptions: everything below draws through the RAII scopes of SettingsCommon.h, so an exception
-// (out of memory while a text is built) unwinds every Begin / Push it passed; the catch here is then
-// at a point where the ImGui stacks are balanced, and the page simply misses the rest of that frame.
+// Exceptions: everything below draws through the RAII scopes of SettingsCommon.h, so an exception (out of
+// memory while a text is built) unwinds every Begin / Push it passed; the catch here is then at a point
+// where the ImGui stacks are balanced, and the page simply misses the rest of that frame.
 #include "SettingsCommon.h"
 #include "Ui.h"
 
@@ -33,8 +31,8 @@ void DrawSettingsPage(App& app) {
             sui::WarnLine(I18n::Tr("settings_incompatible"));
             ImGui::Spacing();
         }
-        // A file that cannot be saved concerns every tab: what the user changes is lost when
-        // POEFixer closes unless a later try works (App retries on its own).
+        // A file that cannot be saved concerns every tab: what the user changes is lost when POEFixer closes
+        // unless a later try works (App retries on its own).
         if (!app.StoreSaveError().empty()) {
             sui::ErrorLine(I18n::TrF("save_failed_builds", {{"detail", app.StoreSaveError()}}));
             ImGui::Spacing();

@@ -2,18 +2,14 @@
 // GearMatch.cpp - see GearMatch.h.
 //
 // Decisions the header leaves open:
-//  - Names are compared trimmed, ASCII case-insensitively and with every run of blanks read as one
-//    space (the game joins a rare's name words with two).
-//  - A unique (or relic) build item never matches an equipped non-unique, and a non-unique build item
-//    never matches an equipped unique: both are definite differences in any game language (the rarity
-//    is read from the game, not from a name).
-//  - A name pair counts as comparable when the equipped side's ENGLISH name is known. Equal localized
-//    names match (an English client); different localized names say nothing (another language) and
-//    give Unknown.
-//  - englishName of an equipped rare that equals its own name words is ignored: it is not a base type.
-//  - Rings: first every build ring is compared with its own slot; a build ring that did not match
-//    there takes another ring slot whose item matches it and that no other build ring took (two
-//    copies of one ring in the build need two worn copies).
+//  - A unique (or relic) against a non-unique, either way round, is a definite difference in any game
+//    language: the rarity is read from the game, not from a name.
+//  - A name pair is comparable when the equipped side's ENGLISH name is known: englishName, for a unique
+//    its uniqueName too. Equal localized base types match (an English client); different ones may only be
+//    another language and give Unknown.
+//  - Rings and charms (SlotGroup): every build item is compared with its own slot first; one that did not
+//    match there takes another slot of its group whose item matches it and that no other build item took
+//    (two copies of one ring in the build need two worn copies).
 //  - The first slot of the set that names a GearSlot wins (PoB writes each slot once).
 #include "GearMatch.h"
 
@@ -31,8 +27,7 @@ std::string_view Trim(std::string_view s) {
     return s;
 }
 
-// Trimmed, every run of blanks one space, ASCII lower case ("Brood  Crack" -> "brood crack": the game
-// joins a rare's name words with two spaces).
+// Trimmed, every run of blanks one space, ASCII lower case.
 std::string Fold(std::string_view s) {
     s = Trim(s);
     std::string out;
@@ -69,7 +64,19 @@ bool ContainsWords(std::string_view hayText, std::string_view needleText) {
 
 bool UniqueLike(Rarity r) { return r == Rarity::Unique || r == Rarity::Relic; }
 
-bool IsRing(GearSlot s) { return s == GearSlot::Ring1 || s == GearSlot::Ring2 || s == GearSlot::Ring3; }
+// Slots the game does not tell apart have the same non-zero group. The flask slots do not: the left one takes
+// life flasks only, the right one mana flasks only.
+int SlotGroup(GearSlot s) {
+    switch (s) {
+    case GearSlot::Ring1:
+    case GearSlot::Ring2:
+    case GearSlot::Ring3: return 1;
+    case GearSlot::Charm1:
+    case GearSlot::Charm2:
+    case GearSlot::Charm3: return 2;
+    default: return 0;
+    }
+}
 
 int SlotItem(const BuildData& build, int itemSet, GearSlot slot) {
     if (itemSet < 0 || static_cast<size_t>(itemSet) >= build.itemSets.size()) return -1;
@@ -95,9 +102,8 @@ bool SameItem(const BuildItem& want, const EquippedItem& have, bool* comparable)
             cmp = true;   // a unique against a non-unique, either way
         } else if (UniqueLike(want.rarity)) {
             if (!Trim(want.name).empty()) {
-                cmp = !Trim(have.englishName).empty();
+                cmp = !Trim(have.englishName).empty() || !Trim(have.uniqueName).empty();
                 same = SameText(want.name, have.englishName) || SameText(want.name, have.uniqueName);
-                if (same) cmp = true;
             }
         } else if (!Trim(want.base).empty()) {
             // The equipped item's English base: englishName unless it is the rare's own name words.
@@ -141,7 +147,13 @@ GearAdvice MatchGear(const BuildData& build, int itemSet, const GearState* gear)
         for (const GearSlotInfo& info : kGearSlots) a.slots[static_cast<size_t>(info.slot)].itemIndex = SlotItem(build, itemSet, info.slot);
 
         const bool known = gear && gear->itemsKnown;
-        std::array<bool, kGearSlotCount> taken{};   // a worn ring already stands for a build ring
+        std::array<bool, kGearSlotCount> taken{};   // the item worn there already stands for a build item
+        const auto matchedBy = [&](SlotAdvice& s, GearSlot worn) {
+            s.match = SlotMatch::Match;
+            s.wornIn = worn;
+            s.matched = gear->Slot(worn).item.DisplayName();
+            taken[static_cast<size_t>(worn)] = true;
+        };
         for (const GearSlotInfo& info : kGearSlots) {
             SlotAdvice& s = a.slots[static_cast<size_t>(info.slot)];
             if (s.itemIndex < 0) continue;
@@ -157,24 +169,23 @@ GearAdvice MatchGear(const BuildData& build, int itemSet, const GearState* gear)
             s.equipped = st.item.DisplayName();
             bool cmp = false;
             if (SameItem(build.items[static_cast<size_t>(s.itemIndex)], st.item, &cmp)) {
-                s.match = SlotMatch::Match;
-                taken[static_cast<size_t>(info.slot)] = true;
+                matchedBy(s, info.slot);
             } else {
                 s.match = cmp ? SlotMatch::Differs : SlotMatch::Unknown;
             }
         }
-        // swapped rings
+        // Rings and charms worn in another slot of theirs.
         if (known)
             for (const GearSlotInfo& info : kGearSlots) {
                 SlotAdvice& s = a.slots[static_cast<size_t>(info.slot)];
-                if (!IsRing(info.slot) || s.itemIndex < 0 || s.match == SlotMatch::Match) continue;
+                const int group = SlotGroup(info.slot);
+                if (group == 0 || s.itemIndex < 0 || s.match == SlotMatch::Match) continue;
                 for (const GearSlotInfo& other : kGearSlots) {
-                    if (!IsRing(other.slot) || other.slot == info.slot || taken[static_cast<size_t>(other.slot)]) continue;
+                    if (SlotGroup(other.slot) != group || other.slot == info.slot || taken[static_cast<size_t>(other.slot)]) continue;
                     const GearSlotState& st = gear->Slot(other.slot);
                     if (!st.known || !st.item.present) continue;
                     if (SameItem(build.items[static_cast<size_t>(s.itemIndex)], st.item)) {
-                        s.match = SlotMatch::Match;
-                        taken[static_cast<size_t>(other.slot)] = true;
+                        matchedBy(s, other.slot);
                         break;
                     }
                 }

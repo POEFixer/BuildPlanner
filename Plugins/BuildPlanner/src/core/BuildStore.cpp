@@ -1,21 +1,15 @@
-// BuildPlanner - builds.json, the imported builds
-// BuildStore.cpp - see BuildStore.h. A port of POE1Fixer PassiveTreePlanner's BuildStore.cpp, with
-// the PoE2 model of Types.h (weapon sets, attribute choices, sockets, notes, skill sets, item sets,
-// items). One cleaner (CleanBuild) applies every cap and repair, both to an imported build and to a
-// build read from builds.json, so the two can never disagree about what a valid build is.
+// See BuildStore.h. One cleaner (CleanData) applies every cap and repair, both to an imported build and to a
+// build read from builds.json, so the two never disagree about what a valid build is.
 #include "BuildStore.h"
 
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <windows.h>   // MoveFileExW: a builds.json the load could not use is moved aside, never overwritten
-
 #include <algorithm>
+#include <charconv>
 #include <chrono>
 #include <climits>
 #include <cmath>
 #include <iterator>
 #include <map>
+#include <type_traits>
 
 #include <nlohmann/json.hpp>
 
@@ -89,8 +83,6 @@ size_t Utf8SeqLen(std::string_view s, size_t i) {
     return len;
 }
 
-// ---- reading JSON values --------------------------------------------------------------------------
-
 const json* JFind(const json& j, const char* key) {
     if (!j.is_object()) return nullptr;
     const auto it = j.find(key);
@@ -161,8 +153,6 @@ std::vector<uint16_t> U16List(const json& j, const char* key, size_t cap) {
     return out;
 }
 
-// ---- the cleaner ---------------------------------------------------------------------------------
-
 std::vector<uint16_t> SortedUnique(std::vector<uint16_t> v) {
     std::sort(v.begin(), v.end());
     v.erase(std::unique(v.begin(), v.end()), v.end());
@@ -214,6 +204,7 @@ void CleanSpec(BuildSpec& s, size_t itemCount, const std::string& where, Warn& w
     Cap(s.nodes, kMaxNodes, where + " passives", warn);
     s.weaponSet1 = Intersect(SortedUnique(std::move(s.weaponSet1)), s.nodes);
     s.weaponSet2 = Minus(Intersect(SortedUnique(std::move(s.weaponSet2)), s.nodes), s.weaponSet1);
+    s.weaponSet3 = Minus(Minus(Intersect(SortedUnique(std::move(s.weaponSet3)), s.nodes), s.weaponSet1), s.weaponSet2);
     s.attrInt = Intersect(SortedUnique(std::move(s.attrInt)), s.nodes);
     s.attrDex = Minus(Intersect(SortedUnique(std::move(s.attrDex)), s.nodes), s.attrInt);
     s.attrStr = Minus(Minus(Intersect(SortedUnique(std::move(s.attrStr)), s.nodes), s.attrInt), s.attrDex);
@@ -321,7 +312,7 @@ void CleanItemSet(BuildItemSet& set, size_t itemCount, const std::string& where,
     Cap(set.slots, kMaxSetSlots, where + " slots", warn);
 }
 
-// Every cap and repair of BuildData (Types.h). Items first: the trees and sets refer to them.
+// Every cap and repair of BuildData (Types.h). Items first: the trees and sets refer to them by index.
 void CleanData(BuildData& b, const std::string& where, Warn& warn) {
     b.className = Utf8Clamp(Trim(b.className), kMaxClassBytes);
     b.ascendName = Utf8Clamp(Trim(b.ascendName), kMaxClassBytes);
@@ -348,104 +339,264 @@ uint64_t SplitMix(uint64_t& state) {
     return z ^ (z >> 31);
 }
 
-// ---- JSON <-> model ----------------------------------------------------------------------------
-
 constexpr const char* kRarityNames[] = {"normal", "magic", "rare", "unique", "relic"};
 constexpr const char* kSourceNames[] = {"gems", "item", "tree", "defaultAttack"};
 
-json SpecJson(const BuildSpec& s) {
-    json sockets = json::array(), notes = json::array();
-    for (const SpecSocket& k : s.sockets) sockets.push_back({{"nodeId", k.nodeId}, {"itemIndex", k.itemIndex}});
-    for (const SpecNote& n : s.notes) notes.push_back({{"nodeId", n.nodeId}, {"text", n.text}});
-    json o = {{"title", s.title},           {"treeVersion", s.treeVersion}, {"classId", s.classId}, {"ascendancyId", s.ascendancyId},
-              {"nodes", s.nodes},           {"weaponSet1", s.weaponSet1},   {"weaponSet2", s.weaponSet2},
-              {"attrStr", s.attrStr},       {"attrDex", s.attrDex},         {"attrInt", s.attrInt},
-              {"sockets", std::move(sockets)}, {"notes", std::move(notes)}};
-    // Written only when the tree has picks: a store without 1.0 picks keeps the bytes it had.
-    if (!s.variants.empty()) {
-        json variants = json::array();
-        for (const SpecVariant& v : s.variants) variants.push_back({{"nodeId", v.nodeId}, {"effectId", v.effectId}});
-        o["variants"] = std::move(variants);
-    }
-    return o;
+// builds.json is written from the model itself: building a document of the JSON library first, and its text
+// from that, takes several times as long, on the render thread. The text is the one the library's dump(2)
+// gives: two spaces per level, the members of an object in the byte order of their keys (the unit tests
+// compare the two).
+
+// What the file holds of each type: Fields(value, f) calls f(key, member) for every member, in key order.
+template <class F>
+void Fields(const SpecSocket& s, F&& f) {
+    f("itemIndex", s.itemIndex);
+    f("nodeId", s.nodeId);
 }
 
-json ModsJson(const std::vector<ItemModLine>& mods) {
-    json a = json::array();
-    for (const ItemModLine& m : mods) a.push_back({{"text", m.text}, {"tags", m.tags}});
-    return a;
+template <class F>
+void Fields(const SpecNote& n, F&& f) {
+    f("nodeId", n.nodeId);
+    f("text", n.text);
 }
 
-json BuildJson(const StoredBuild& b) {
-    json specs = json::array(), skillSets = json::array(), itemSets = json::array(), items = json::array();
-    for (const BuildSpec& s : b.specs) specs.push_back(SpecJson(s));
-    for (const BuildSkillSet& set : b.skillSets) {
-        json groups = json::array();
-        for (const BuildSkillGroup& g : set.groups) {
-            json gems = json::array();
-            for (const BuildGem& gem : g.gems)
-                gems.push_back({{"name", gem.name},
-                                {"gemId", gem.gemId},
-                                {"skillId", gem.skillId},
-                                {"variantId", gem.variantId},
-                                {"level", gem.level},
-                                {"quality", gem.quality},
-                                {"enabled", gem.enabled},
-                                {"support", gem.support}});
-            groups.push_back({{"label", g.label},
-                              {"enabled", g.enabled},
-                              {"mainActive", g.mainActive},
-                              {"source", kSourceNames[std::min<size_t>(static_cast<size_t>(g.source), 3)]},
-                              {"gems", std::move(gems)}});
+template <class F>
+void Fields(const SpecVariant& v, F&& f) {
+    f("effectId", v.effectId);
+    f("nodeId", v.nodeId);
+}
+
+// `variants` and `weaponSet3` only when the tree has any (BuildStore.h).
+template <class F>
+void Fields(const BuildSpec& s, F&& f) {
+    f("ascendancyId", s.ascendancyId);
+    f("attrDex", s.attrDex);
+    f("attrInt", s.attrInt);
+    f("attrStr", s.attrStr);
+    f("classId", s.classId);
+    f("nodes", s.nodes);
+    f("notes", s.notes);
+    f("sockets", s.sockets);
+    f("title", s.title);
+    f("treeVersion", s.treeVersion);
+    if (!s.variants.empty()) f("variants", s.variants);
+    f("weaponSet1", s.weaponSet1);
+    f("weaponSet2", s.weaponSet2);
+    if (!s.weaponSet3.empty()) f("weaponSet3", s.weaponSet3);
+}
+
+template <class F>
+void Fields(const BuildGem& g, F&& f) {
+    f("enabled", g.enabled);
+    f("gemId", g.gemId);
+    f("level", g.level);
+    f("name", g.name);
+    f("quality", g.quality);
+    f("skillId", g.skillId);
+    f("support", g.support);
+    f("variantId", g.variantId);
+}
+
+template <class F>
+void Fields(const BuildSkillGroup& g, F&& f) {
+    f("enabled", g.enabled);
+    f("gems", g.gems);
+    f("label", g.label);
+    f("mainActive", g.mainActive);
+    f("source", std::string_view(kSourceNames[std::min(static_cast<size_t>(g.source), std::size(kSourceNames) - 1)]));
+}
+
+template <class F>
+void Fields(const BuildSkillSet& s, F&& f) {
+    f("groups", s.groups);
+    f("title", s.title);
+}
+
+template <class F>
+void Fields(const BuildItemSlot& s, F&& f) {
+    f("itemIndex", s.itemIndex);
+    f("name", s.name);
+}
+
+template <class F>
+void Fields(const BuildItemSet& s, F&& f) {
+    f("slots", s.slots);
+    f("title", s.title);
+    f("useSecondWeaponSet", s.useSecondWeaponSet);
+}
+
+template <class F>
+void Fields(const ItemModLine& m, F&& f) {
+    f("tags", m.tags);
+    f("text", m.text);
+}
+
+template <class F>
+void Fields(const BuildItem& it, F&& f) {
+    f("base", it.base);
+    f("corrupted", it.corrupted);
+    f("explicits", it.explicits);
+    f("implicits", it.implicits);
+    f("itemLevel", it.itemLevel);
+    f("levelReq", it.levelReq);
+    f("name", it.name);
+    f("quality", it.quality);
+    f("rarity", std::string_view(kRarityNames[std::min(static_cast<size_t>(it.rarity), std::size(kRarityNames) - 1)]));
+    f("raw", it.raw);
+    f("runes", it.runes);
+    f("sockets", it.sockets);
+}
+
+template <class F>
+void Fields(const StoredBuild& b, F&& f) {
+    f("activeItemSet", b.activeItemSet);
+    f("activeSkillSet", b.activeSkillSet);
+    f("activeSpec", b.activeSpec);
+    f("ascendName", b.ascendName);
+    f("className", b.className);
+    f("id", b.id);
+    f("importedAt", b.importedAt);
+    f("itemSets", b.itemSets);
+    f("items", b.items);
+    f("level", b.level);
+    f("name", b.name);
+    f("selectedItemSet", b.selectedItemSet);
+    f("selectedSkillSet", b.selectedSkillSet);
+    f("selectedSpec", b.selectedSpec);
+    f("skillSets", b.skillSets);
+    f("source", b.source);
+    f("specs", b.specs);
+}
+
+struct StoreFile {   // the whole file
+    const std::vector<StoredBuild>& builds;
+};
+
+template <class F>
+void Fields(const StoreFile& s, F&& f) {
+    f("builds", s.builds);
+    f("version", kStoreFileVersion);
+}
+
+struct AnyField {
+    template <class T>
+    void operator()(const char*, const T&) const {}
+};
+template <class T>
+concept HasFields = requires(const T& v) { Fields(v, AnyField{}); };
+
+template <class T>
+inline constexpr bool kIsList = false;
+template <class T>
+inline constexpr bool kIsList<std::vector<T>> = true;
+
+// Where the text goes: into a string, or nowhere, only its size counted (the size guard of an import).
+struct TextOut {
+    std::string& text;
+    void Put(std::string_view s) { text.append(s); }
+    void Spaces(size_t n) { text.append(n, ' '); }
+};
+struct CountOut {
+    size_t bytes = 0;
+    void Put(std::string_view s) { bytes += s.size(); }
+    void Spaces(size_t n) { bytes += n; }
+};
+
+template <class Out>
+void WriteString(Out& out, std::string_view s) {
+    static constexpr char kHex[] = "0123456789abcdef";
+    out.Put("\"");
+    size_t from = 0;   // s[from, i) is written as it is
+    for (size_t i = 0; i < s.size();) {
+        const unsigned char c = static_cast<unsigned char>(s[i]);
+        if (c >= 0x20 && c < 0x80 && c != '"' && c != '\\') {
+            ++i;
+            continue;
         }
-        skillSets.push_back({{"title", set.title}, {"groups", std::move(groups)}});
+        char control[6] = {'\\', 'u', '0', '0', '0', '0'};
+        std::string_view as;
+        switch (c) {
+        case '"': as = "\\\""; break;
+        case '\\': as = "\\\\"; break;
+        case '\b': as = "\\b"; break;
+        case '\f': as = "\\f"; break;
+        case '\n': as = "\\n"; break;
+        case '\r': as = "\\r"; break;
+        case '\t': as = "\\t"; break;
+        default:
+            if (c < 0x20) {
+                control[4] = kHex[c >> 4];
+                control[5] = kHex[c & 15];
+                as = std::string_view(control, sizeof(control));
+            } else if (const size_t len = Utf8SeqLen(s, i); len != 0) {
+                i += len;
+                continue;
+            } else {
+                as = "\xEF\xBF\xBD";   // U+FFFD: the file stays readable whatever a text holds
+            }
+        }
+        out.Put(s.substr(from, i - from));
+        out.Put(as);
+        from = ++i;
     }
-    for (const BuildItemSet& set : b.itemSets) {
-        json slots = json::array();
-        for (const BuildItemSlot& s : set.slots) slots.push_back({{"name", s.name}, {"itemIndex", s.itemIndex}});
-        itemSets.push_back({{"title", set.title}, {"useSecondWeaponSet", set.useSecondWeaponSet}, {"slots", std::move(slots)}});
-    }
-    for (const BuildItem& it : b.items)
-        items.push_back({{"rarity", kRarityNames[std::min<size_t>(static_cast<size_t>(it.rarity), 4)]},
-                         {"name", it.name},
-                         {"base", it.base},
-                         {"quality", it.quality},
-                         {"sockets", it.sockets},
-                         {"runes", it.runes},
-                         {"levelReq", it.levelReq},
-                         {"itemLevel", it.itemLevel},
-                         {"corrupted", it.corrupted},
-                         {"implicits", ModsJson(it.implicits)},
-                         {"explicits", ModsJson(it.explicits)},
-                         {"raw", it.raw}});
-    return {{"id", b.id},
-            {"name", b.name},
-            {"source", b.source},
-            {"importedAt", b.importedAt},
-            {"className", b.className},
-            {"ascendName", b.ascendName},
-            {"level", b.level},
-            {"activeSpec", b.activeSpec},
-            {"activeSkillSet", b.activeSkillSet},
-            {"activeItemSet", b.activeItemSet},
-            {"selectedSpec", b.selectedSpec},
-            {"selectedSkillSet", b.selectedSkillSet},
-            {"selectedItemSet", b.selectedItemSet},
-            {"specs", std::move(specs)},
-            {"skillSets", std::move(skillSets)},
-            {"itemSets", std::move(itemSets)},
-            {"items", std::move(items)}};
+    out.Put(s.substr(from));
+    out.Put("\"");
 }
 
-json StoreJson(const std::vector<StoredBuild>& builds) {
-    json arr = json::array();
-    for (const StoredBuild& b : builds) arr.push_back(BuildJson(b));
-    return json{{"version", 1}, {"builds", std::move(arr)}};
+constexpr size_t kFileIndent = 2;
+
+// `v` as JSON; `indent`: the spaces its first line starts with.
+template <class Out, class T>
+void WriteValue(Out& out, const T& v, size_t indent) {
+    if constexpr (HasFields<T>) {
+        std::string_view before = "{\n";
+        Fields(v, [&](const char* key, const auto& member) {
+            out.Put(before);
+            out.Spaces(indent + kFileIndent);
+            out.Put("\"");
+            out.Put(key);
+            out.Put("\": ");
+            WriteValue(out, member, indent + kFileIndent);
+            before = ",\n";
+        });
+        out.Put("\n");
+        out.Spaces(indent);
+        out.Put("}");
+    } else if constexpr (kIsList<T>) {
+        if (v.empty()) {
+            out.Put("[]");
+            return;
+        }
+        std::string_view before = "[\n";
+        for (const auto& e : v) {
+            out.Put(before);
+            out.Spaces(indent + kFileIndent);
+            WriteValue(out, e, indent + kFileIndent);
+            before = ",\n";
+        }
+        out.Put("\n");
+        out.Spaces(indent);
+        out.Put("]");
+    } else if constexpr (std::is_same_v<T, bool>) {
+        out.Put(v ? "true" : "false");
+    } else if constexpr (std::is_integral_v<T>) {
+        char digits[24];
+        const std::to_chars_result r = std::to_chars(digits, digits + sizeof(digits), v);
+        out.Put(std::string_view(digits, static_cast<size_t>(r.ptr - digits)));
+    } else {
+        WriteString(out, v);
+    }
 }
 
-std::vector<ItemModLine> ModsFrom(const json& o, const char* key, size_t& over) {
+template <class Out>
+void WriteStore(Out& out, const std::vector<StoredBuild>& builds) {
+    WriteValue(out, StoreFile{builds}, 0);
+    out.Put("\n");
+}
+
+std::vector<ItemModLine> ModsFrom(const json& o, const char* key) {
     std::vector<ItemModLine> mods;
-    Each(o, key, kMaxModLines, &over, [&](const json& m) {
+    Each(o, key, kMaxModLines, nullptr, [&](const json& m) {
         if (!m.is_object()) return;
         ItemModLine line;
         line.text = Str(m, "text", kMaxModBytes);
@@ -455,8 +606,9 @@ std::vector<ItemModLine> ModsFrom(const json& o, const char* key, size_t& over) 
     return mods;
 }
 
-// One build of builds.json, before the cleaner. Lists are read up to a little over their cap, so
-// a huge array costs nothing; what is past the cap is counted for the warning.
+// One build of builds.json, before the cleaner. A list is read up to its cap (a tree's lists up to twice
+// theirs: the cleaner still merges duplicates), so a huge array costs nothing here; `over` counts what the
+// build's own lists hold past the cap, for the warning.
 StoredBuild BuildFrom(const json& o, const std::string& where, Warn& warn) {
     StoredBuild b;
     size_t over = 0;
@@ -493,9 +645,8 @@ StoredBuild BuildFrom(const json& o, const std::string& where, Warn& warn) {
             it.levelReq = static_cast<int>(Int(io, "levelReq", 0, 0, 100));
             it.itemLevel = static_cast<int>(Int(io, "itemLevel", 0, 0, 100));
             it.corrupted = Bool(io, "corrupted", false);
-            size_t modsOver = 0;
-            it.implicits = ModsFrom(io, "implicits", modsOver);
-            it.explicits = ModsFrom(io, "explicits", modsOver);
+            it.implicits = ModsFrom(io, "implicits");
+            it.explicits = ModsFrom(io, "explicits");
             it.raw = Str(io, "raw", kMaxRawItemBytes);
         }
         b.items.push_back(std::move(it));   // a damaged item keeps its place: sets refer to it by index
@@ -512,6 +663,7 @@ StoredBuild BuildFrom(const json& o, const std::string& where, Warn& warn) {
         s.nodes = U16List(so, "nodes", kMaxNodes * 2);
         s.weaponSet1 = U16List(so, "weaponSet1", kMaxNodes * 2);
         s.weaponSet2 = U16List(so, "weaponSet2", kMaxNodes * 2);
+        s.weaponSet3 = U16List(so, "weaponSet3", kMaxNodes * 2);   // absent when the tree names none
         s.attrStr = U16List(so, "attrStr", kMaxNodes * 2);
         s.attrDex = U16List(so, "attrDex", kMaxNodes * 2);
         s.attrInt = U16List(so, "attrInt", kMaxNodes * 2);
@@ -523,7 +675,7 @@ StoredBuild BuildFrom(const json& o, const std::string& where, Warn& warn) {
             const long long node = Int(n, "nodeId", -1, 0, 0xFFFF);
             if (node >= 0) s.notes.push_back(SpecNote{static_cast<uint16_t>(node), Str(n, "text", kMaxNoteBytes)});
         });
-        Each(so, "variants", kMaxSpecVariants * 2, nullptr, [&](const json& v) {   // absent before 1.0
+        Each(so, "variants", kMaxSpecVariants * 2, nullptr, [&](const json& v) {   // absent when the build names none
             const long long node = Int(v, "nodeId", -1, 0, 0xFFFF);
             const long long effect = Int(v, "effectId", 0, 1, 0xFFFF);
             if (node >= 0 && effect > 0) s.variants.push_back(SpecVariant{static_cast<uint16_t>(node), static_cast<uint16_t>(effect)});
@@ -668,13 +820,6 @@ const StoredBuild* BuildStore::Find(std::string_view id) const {
     return nullptr;
 }
 
-int BuildStore::IndexOf(std::string_view id) const {
-    if (id.empty()) return -1;
-    for (size_t i = 0; i < builds.size(); ++i)
-        if (builds[i].id == id) return static_cast<int>(i);
-    return -1;
-}
-
 const StoredBuild* BuildStore::FindSame(const BuildData& build) const noexcept {
     try {
         if (builds.empty() || build.specs.empty()) return nullptr;
@@ -691,7 +836,7 @@ const StoredBuild* BuildStore::FindSame(const BuildData& build) const noexcept {
             if (static_cast<const BuildData&>(b) == candidate) return &b;
         }
     } catch (...) {
-        // Out of memory while copying: "not found" lets the import add the build as before.
+        // Out of memory while copying: "not found" lets the import add the build.
     }
     return nullptr;
 }
@@ -763,16 +908,18 @@ std::string BuildStore::AddWithinLimit(const BuildData& build, const std::string
 }
 
 size_t BuildStore::FileBytes() const noexcept {
-    try {
-        return StoreJson(builds).dump(2, ' ', false, json::error_handler_t::replace).size() + 1;
-    } catch (...) {
-        return SIZE_MAX;
-    }
+    CountOut out;
+    WriteStore(out, builds);
+    return out.bytes;
 }
 
 std::string BuildStore::ToJsonText() const {
     try {
-        return StoreJson(builds).dump(2, ' ', false, json::error_handler_t::replace) + "\n";
+        std::string text;
+        text.reserve(FileBytes());
+        TextOut out{text};
+        WriteStore(out, builds);
+        return text;
     } catch (...) {
         return {};
     }
@@ -785,6 +932,7 @@ bool BuildStore::FromJsonText(std::string_view text, std::vector<std::string>* w
 
 bool BuildStore::Parse(std::string_view text, std::vector<std::string>* warnings, StoreFileVerdict& verdict) {
     builds.clear();
+    m_idsRepaired = false;
     verdict = StoreFileVerdict::Accepted;
     Warn warn;
     warn.out = warnings;
@@ -844,6 +992,7 @@ bool BuildStore::Parse(std::string_view text, std::vector<std::string>* warnings
                 b.id = id;
             } else {
                 b.id = NewId();
+                m_idsRepaired = true;
                 warn(where + ": " + (id.empty() ? std::string("no id") : "the id \"" + id + "\" is invalid or taken") + ", given " + b.id);
             }
             if (b.name.empty()) b.name = DefaultName(b, b.source);
@@ -852,9 +1001,16 @@ bool BuildStore::Parse(std::string_view text, std::vector<std::string>* warnings
         warn.Finish();
         return true;
     } catch (...) {
+        // Out of memory in the middle of the list: an unusable file leaves the store empty (BuildStore.h), or
+        // the next save would put the whole file aside and leave the part of it read so far in its place.
+        builds.clear();
+        m_idsRepaired = false;
         verdict = StoreFileVerdict::Unusable;
-        warn("builds.json could not be read completely");
-        warn.Finish();
+        try {
+            warn("builds.json could not be read completely: no builds loaded");
+            warn.Finish();
+        } catch (...) {
+        }
         return true;
     }
 }
@@ -883,6 +1039,7 @@ bool BuildStore::Rename(std::string_view id, std::string_view name) {
 
 void LoadBuildStore(const std::filesystem::path& file, BuildStore& store, std::vector<std::string>* warnings) {
     store.builds.clear();
+    store.m_idsRepaired = false;
     store.m_fileVerdict = StoreFileVerdict::Accepted;
     const auto note = [&](const std::string& text) {
         if (!warnings) return;
@@ -893,13 +1050,10 @@ void LoadBuildStore(const std::filesystem::path& file, BuildStore& store, std::v
     };
     // A file another program holds for a moment (a scanner, a backup or sync tool) is not a bad file:
     // wait for it before giving up, or the next save would put a good builds.json aside.
-    FileRead r = ReadFileCapped(file, kMaxReadFileBytes);
-    for (int attempt = 0; attempt < kLoadRetries && r.status == FileStatus::IoError; ++attempt) {
-        Sleep(kLoadRetryMs);
-        r = ReadFileCapped(file, kMaxReadFileBytes);
-    }
+    const FileRead r = ReadFilePatient(file, kMaxReadFileBytes);
     if (r.status == FileStatus::Missing) return;
     StoreFileVerdict verdict = StoreFileVerdict::Unusable;
+    store.m_fileVerdict = verdict;   // until the file was read: nothing on the way may let a save overwrite it
     if (r.Ok()) {
         store.Parse(r.bytes, warnings, verdict);
     } else {
@@ -928,38 +1082,18 @@ bool SaveBuildStore(const std::filesystem::path& file, const BuildStore& store, 
             const bool newer = store.m_fileVerdict == StoreFileVerdict::Newer;
             std::filesystem::path aside = file;
             aside += newer ? L".newer" : L".corrupt";
-            const auto refuse = [&](DWORD code) {
+            unsigned long code = 0;
+            switch (MoveFileAside(file, aside, &code)) {
+            case AsideResult::Failed:
                 if (error)
                     *error = PathUtf8(file) + (newer ? " was written by a newer Build Planner" : " could not be read when the plugin started") +
                              " and could not be moved to " + PathUtf8(aside.filename()) + " (Windows error " + std::to_string(code) +
                              "), so it was not overwritten. Close any program that has it open, or move the file out of that folder "
                              "yourself, then import or change a build again to save.";
                 return false;
-            };
-            const auto gone = [](DWORD code) { return code == ERROR_FILE_NOT_FOUND || code == ERROR_PATH_NOT_FOUND; };
-            const DWORD attrs = GetFileAttributesW(file.c_str());
-            if (attrs == INVALID_FILE_ATTRIBUTES) {
-                const DWORD e = GetLastError();
-                if (!gone(e)) return refuse(e);
-                store.m_fileVerdict = StoreFileVerdict::Accepted;   // nothing left to keep
-            } else if ((attrs & FILE_ATTRIBUTE_DIRECTORY) == 0) {
-                // A copy set aside earlier is kept for one more generation ("<aside>.old"): two bad loads
-                // in a row never cost the user the first file. Best effort: when that older copy cannot
-                // be moved (its ".old" name is a folder, or held by another program) the save goes on
-                // and the newer file takes its name, as it must not be refused for an old copy's sake.
-                const DWORD asideAttrs = GetFileAttributesW(aside.c_str());
-                if (asideAttrs != INVALID_FILE_ATTRIBUTES && (asideAttrs & FILE_ATTRIBUTE_DIRECTORY) == 0) {
-                    std::filesystem::path older = aside;
-                    older += L".old";
-                    MoveFileExW(aside.c_str(), older.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH);
-                }
-                if (!MoveFileExW(file.c_str(), aside.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
-                    const DWORD e = GetLastError();
-                    if (!gone(e)) return refuse(e);
-                }
-                store.m_fileVerdict = StoreFileVerdict::Accepted;   // kept as `aside` (or gone meanwhile)
+            case AsideResult::Done: store.m_fileVerdict = StoreFileVerdict::Accepted; break;   // kept as `aside`, or nothing left to keep
+            case AsideResult::Folder: break;   // WriteFileAtomic refuses it on its own and the verdict stays
             }
-            // A folder of that name: WriteFileAtomic refuses it on its own and the verdict stays.
         } catch (...) {
             if (error) *error = "builds.json was not saved: the file the plugin could not read could not be moved aside";
             return false;

@@ -1,5 +1,4 @@
 #pragma once
-// BuildPlanner - plain types every module shares
 // Types.h - the plain types every module shares: geometry, small enums, the equipment slot table and
 // the build data model. No SDK, no ImGui, no Windows; header-only.
 //
@@ -14,9 +13,7 @@
 
 namespace bp {
 
-// ---------------------------------------------------------------------------------------------
 // Geometry (game client pixels unless a field says otherwise)
-// ---------------------------------------------------------------------------------------------
 
 struct Vec2 {
     float x = 0.0f, y = 0.0f;
@@ -43,10 +40,6 @@ constexpr uint32_t Rgba(uint32_t r, uint32_t g, uint32_t b, uint32_t a = 255) {
     return (r & 0xFFu) | ((g & 0xFFu) << 8) | ((b & 0xFFu) << 16) | ((a & 0xFFu) << 24);
 }
 
-// ---------------------------------------------------------------------------------------------
-// Small enums
-// ---------------------------------------------------------------------------------------------
-
 // A character attribute. Used for the choice on "+5 to any Attribute" passives (PoB option order
 // 1 Str, 2 Dex, 3 Int) and for a gem's colour (None = white / no attribute).
 enum class Attr : uint8_t { None = 0, Str = 1, Dex = 2, Int = 3 };
@@ -57,13 +50,9 @@ enum class Rarity : uint8_t { Normal = 0, Magic = 1, Rare = 2, Unique = 3, Relic
 
 // How a passive is allocated: with ordinary points, or with the points of Weapon Set I / II / III.
 // The values equal the game's "set" byte (docs/OFFSETS.md sections 4.1 and 4.2) and PoB's allocMode.
-// Three: PoE2 1.0's third weapon set (Master at Arms' Manifold Master); only a character has it: the
-// build data names sets I and II (BuildSpec::weaponSet1 / weaponSet2).
+// Three: PoE2 1.0's third weapon set (Master at Arms' Manifold Master). A build names it in
+// BuildSpec::weaponSet3; one stored before that list existed, and a Mobalytics build, never does.
 enum class WeaponSet : uint8_t { None = 0, One = 1, Two = 2, Three = 3 };
-
-// ---------------------------------------------------------------------------------------------
-// Equipment slots
-// ---------------------------------------------------------------------------------------------
 
 // The slots the plugin gives gear hints for, in the order of kGearSlots. Path of Building names more
 // slots (Arm / Leg limbs, "... Jewel Socket n", "Jewel <node>"): those have no GearSlot and are kept
@@ -157,12 +146,9 @@ inline int GearSlotFromDatRow(int datRow, int cellX, int cellY, int ring3Row = 1
     return kNoGearSlot;
 }
 
-// ---------------------------------------------------------------------------------------------
-// The build data model (builds.json version 1)
-// ---------------------------------------------------------------------------------------------
-// Every index into a sibling list is 0-based and -1 means "none". Every text is UTF-8 with Path of
-// Building colour codes already stripped. Lists are capped at import and at load (kMax*), so code that
-// walks them needs no further size checks.
+// The build data model (builds.json version 1). Every index into a sibling list is 0-based and -1 means
+// "none". Every text is UTF-8 with Path of Building colour codes already stripped. Lists are capped at
+// import and at load (kMax*), so code that walks them needs no further size checks.
 
 inline constexpr size_t kMaxBuilds = 200;
 inline constexpr size_t kMaxSpecs = 64;            // trees per build
@@ -201,7 +187,7 @@ struct SpecNote {
 // What the build picks on a passive whose effect the player chooses (Path of Building 1.0's
 // <Overrides><VariantOverride nodeId effectId/>; the tree data's kNodeVariantChoice nodes, TreeData.h).
 // Stored as written: whether nodeId is such a node and effectId one of its options is for the code
-// that holds the tree data to check (PassiveTree::VariantNodeOf, Node::ChoiceById).
+// that holds the tree data to check (PickedOptionNodes, Node::ChoiceById).
 struct SpecVariant {
     uint16_t nodeId = 0;       // the passive (base id)
     uint16_t effectId = 0;     // the option picked (VariantChoice::effectId), never 0
@@ -217,9 +203,9 @@ struct BuildSpec {
     // Every allocated passive id, sorted ascending, unique. As Path of Building writes it: the class
     // start node and the ascendancy start node are INCLUDED (the game's own list has neither).
     std::vector<uint16_t> nodes;
-    // Subsets of `nodes` (sorted, unique): allocated with Weapon Set I / II points. A node in neither
-    // is allocated with ordinary points.
-    std::vector<uint16_t> weaponSet1, weaponSet2;
+    // Subsets of `nodes` (sorted, unique, pairwise disjoint): allocated with Weapon Set I / II / III
+    // points. A node in none of them is allocated with ordinary points.
+    std::vector<uint16_t> weaponSet1, weaponSet2, weaponSet3;
     // "+5 to any Attribute" nodes by the attribute the build picks (subsets of `nodes`, sorted,
     // pairwise disjoint). An attribute node in none of them: the build does not say.
     std::vector<uint16_t> attrStr, attrDex, attrInt;
@@ -256,8 +242,8 @@ struct BuildGem {
     bool operator==(const BuildGem&) const = default;
 };
 
-// One skill group: the gems that work together. The group's main skill is the mainActive-th
-// non-support gem; its supports are the group's enabled support gems.
+// One skill group: the gems that work together. Which gem is its main skill and which its supports: SkillMatch.h
+// (a meta gem comes before mainActive, and an active gem in its socket counts like a support).
 struct BuildSkillGroup {
     std::string label;       // "" when the author gave none
     bool enabled = true;

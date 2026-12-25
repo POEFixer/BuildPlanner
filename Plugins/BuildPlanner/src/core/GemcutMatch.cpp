@@ -6,8 +6,6 @@
 //    names a gem without an id); its table row the same way. A tile's row is the table's for its id.
 //  - The entity path needs the character's skills (SkillsState::skillsKnown) and an advice made with
 //    them (SkillAdvice::charKnown): the two come from the same view in the App.
-//  - The tile index is looked up once per call (one hash map over the tiles); other tiers compare the
-//    table rows of every tile with the support's, so a call costs a few thousand comparisons at most.
 //  - A tab's entity is the character's when SkillsReader lists it (gem.present, any skill, matched to a
 //    group or not): such a tab is SkillMatch's to pair, never the tabs'.
 #include "GemcutMatch.h"
@@ -43,7 +41,7 @@ int Rank(GemcutMark m) {
     }
 }
 
-// The tiles of the window by gem, with their table rows; marks collected with their priority.
+// The tiles of the window by gem, with their table rows and the mark each has so far.
 struct Tiles {
     const GemData* gems;
     std::unordered_map<std::string, std::vector<int>> byGem;
@@ -77,7 +75,6 @@ struct Tiles {
         for (size_t i = 0; i < info.size(); ++i)
             if (info[i] && info[i] != want && SameGemOtherTier(*want, *info[i])) Mark(i, GemcutMark::OtherTier);
     }
-    // Add first, then Socketed, then OtherTier; tile order inside each; at most kMaxGemcutMarks.
     void Collect(GemcutAdvice& a) const {
         for (const GemcutMark m : {GemcutMark::Add, GemcutMark::Socketed, GemcutMark::OtherTier})
             for (size_t i = 0; i < mark.size() && a.tiles.size() < kMaxGemcutMarks; ++i)
@@ -88,7 +85,6 @@ struct Tiles {
     }
 };
 
-// Add before OtherTier before Socketed, PoB order kept inside each (stable).
 void SortChips(std::vector<GemcutChip>& chips) {
     const auto order = [](GemcutMark m) { return m == GemcutMark::Add ? 0 : m == GemcutMark::OtherTier ? 1 : 2; };
     std::stable_sort(chips.begin(), chips.end(), [&](const GemcutChip& x, const GemcutChip& y) { return order(x.mark) < order(y.mark); });
@@ -168,7 +164,7 @@ GemcutAdvice MatchGemcut(const BuildData& build, const SkillAdvice& advice, cons
                 if (std::none_of(ga.supports.begin(), ga.supports.end(), [&](const SupportAdvice& sup) { return SupportOf(set, ga, sup) != nullptr; }))
                     continue;   // nothing of it to cut
                 if (advice.charKnown && ga.have != Have::Yes && !pairs.taken[gi]) {
-                    ++a.missingSkills;   // a skill the character does not have
+                    ++a.missingSkills;
                     continue;
                 }
                 GemcutRow row;
@@ -191,7 +187,7 @@ GemcutAdvice MatchGemcut(const BuildData& build, const SkillAdvice& advice, cons
             return a;
         }
 
-        // One skill: the character's skill with that entity and its group, else a group by the gem id.
+        // One skill: its group by the entity, else by its tab, else by the gem id.
         int group = -1, charSkill = -1;
         bool byGemId = false;
         if (skills && skills->skillsKnown && advice.charKnown && state.selectedEntity != 0) {
@@ -231,7 +227,6 @@ GemcutAdvice MatchGemcut(const BuildData& build, const SkillAdvice& advice, cons
         const GroupAdvice& ga = advice.groups[static_cast<size_t>(group)];
         a.card = GemcutCard::Skill;
         a.group = group;
-        a.charSkill = byGemId ? -1 : charSkill;
         a.byGemId = byGemId;
         a.name = ga.name;
         a.color = ga.color;

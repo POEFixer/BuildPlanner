@@ -1,25 +1,19 @@
 #pragma once
-// BuildPlanner - the private game offsets
-// Offsets.h - the plugin's PRIVATE game offsets: only what no SDK call covers. Everything
-// the host decodes (UI element fields, rects, inventories, item names) comes through IGame instead.
+// The plugin's PRIVATE game offsets: only what no SDK call covers. Everything the host decodes (UI element
+// fields, rects, inventories, item names) comes through IGame instead.
 //
 // Values: built-in defaults (this header) <- <plugin>/data/offsets.json <- <plugin>/config/offsets.json.
 // The shipped data file equals the defaults (tests/TestOffsets.cpp pins that); the config file is the
 // user's override after a game patch. File format: one JSON object, keys = the field names below,
-// values "0x..." hex strings or non-negative integers up to kMaxOffsetValue (up to 0xFFFFFFFF in the
-// "diagnostics" group); keys starting with '_' are comments. Unknown keys and bad values are reported
-// and ignored, never fatal.
+// values "0x..." hex strings or non-negative integers up to kMaxOffsetValue; keys starting with '_' are
+// comments. Unknown keys and bad values are reported and ignored, never fatal.
 //
-// Sources: memory snapshots of the 0.5.5 client of 2026-11-16; for PoE2 1.0 (2026-12-11) every field
-// the 1.0 executable moved was re-derived from its code, and for client 1.0.0.2.6 (2026-12-12) the
-// passive object's lists and scalars again (+8: a new member before them). The group "gemcut" was
-// found on client 1.0.0.4.3 (2026-12-15). The tree, gear and skills captures stay 0.5.5 captures
-// (tests/ReaderFixtures.h names their layout); the Gemcutting captures are of 1.0.0.4.3 and read with
-// these defaults. How each field was found, and how to find it again after a patch: docs/OFFSETS.md
+// The defaults are the layout of PoE2 1.0, client 1.0.0.2.6 of 2026-12-12 (the group "gemcut": found on
+// 1.0.0.4.3 of 2026-12-15). The 0.5.5 captures are read with their own layout
+// (tests/ReaderFixtures.h). How each field was found, and how to find it again after a patch: docs/OFFSETS.md
 // (section 4 per group; section 6 to ship new values).
 //
-// Threads: Offsets is a plain value. App loads it once in Start (render thread) and hands copies to
-// the readers; nothing mutates a copy afterwards.
+// Threads: a plain value. App loads it once in Start and hands copies to the readers; nothing changes a copy.
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
@@ -39,12 +33,7 @@ namespace bp {
     X(nodeSkillInfo, 0x2C8, "tree", "node element: -> SkillInfo")                                                              \
     X(skillInfoRow, 0x00, "tree", "SkillInfo: -> PassiveSkills.dat row (unaligned pointer)")                                   \
     X(rowGraphId, 0x30, "tree", "PassiveSkills row: u16 PassiveSkillGraphId (the Path of Building node id)")                   \
-    X(rowIdString, 0x00, "tree", "PassiveSkills row: -> UTF-16 Id string (diagnostics only)")                                  \
     X(nodeState, 0x641, "tree", "node element: u8 allocation: 0 allocated, 1..3 Weapon Set I..III, 4 not allocated")  \
-    X(nodeKind, 0x639, "tree", "node element: u8 kind: 0 normal, 1 jewel socket, 3 mastery art, 4/7 hidden, 9 quest reward (optional)") \
-    X(nodeAttrIcon, 0x500, "tree", "node element: -> attribute-choice texture object, 0 unless an allocated attribute node (optional)") \
-    X(attrIconPath, 0x08, "tree", "attribute texture object: -> texture path string (plusstrength / plusdexterity / plusintelligence)") \
-    X(nodeTooltipAttach, 0x120, "tree", "node element: -> array of {UiElement* tooltip, float2 anchor, u64} (diagnostics; read as uiElemTooltips)") \
     X(elemEffectiveScale, 0xF8, "tree", "any UI element: float effective scale; on the canvas it must equal canvasRect.w / canvas.w") \
     /* ---- character passives (docs/OFFSETS.md section 4.2) ---- */                                                           \
     X(psdSlot, 0x310, "character", "UiRootStruct: -> PlayerServerData (PSD)")                                                  \
@@ -79,14 +68,7 @@ namespace bp {
     X(objScanTo, 0x9000, "character", "fallback scan of the PSD for the passive object slot: to (exclusive)")                  \
     X(vecScanFrom, 0x100, "character", "fallback scan of the passive object for the allocated vector: from")                   \
     X(vecScanTo, 0x300, "character", "fallback scan of the passive object for the allocated vector: to (exclusive)")           \
-    /* ---- diagnostics only: shown, NEVER compared (they change with every build of the game) ---- */                         \
-    X(nodeVtableRva, 0x359EC98, "diagnostics", "node element vtable RVA on the reference client (never compared)")             \
-    X(groupVtableRva, 0x3440F88, "diagnostics", "group container vtable RVA on the reference client (never compared)")         \
-    X(ascContainerVtableRva, 0x35968B0, "diagnostics", "ascendancy container vtable RVA on the reference client (never compared)") \
-    X(passiveObjVtableRva, 0x34356B0, "diagnostics", "passive object vtable RVA on the reference client (never compared)")     \
-    /* ======== gear / skills block (docs/OFFSETS.md sections 4.4 to 4.7) ======== */                                          \
-    /* ---- UI manager and hover ---- */                                                                                       \
-    X(uiElemSelf, 0x08, "hover", "any UI element: self pointer (validates a hovered pointer)")                                 \
+    /* ---- UI manager and hover (docs/OFFSETS.md section 4.4) ---- */                                                         \
     X(uiElemMgr, 0x90, "hover", "any UI element: -> UI manager")                                                               \
     X(mgrRoot, 0x760, "hover", "UI manager: -> true UI root (must equal the parent of the panel root)")                        \
     X(mgrHovered, 0x770, "hover", "UI manager: -> element under the mouse (may be stale: validate)")                           \
@@ -97,8 +79,7 @@ namespace bp {
     X(itemElTooltip, 0x598, "hover", "inventory item element: -> its tooltip element (ParentPtr == the item element)")         \
     X(uiElemTooltips, 0x120, "hover", "any UI element: std::vector of its tooltips {UiElement* tooltip, float2 anchor, u64} (tooltip ParentPtr == the element)") \
     X(uiTooltipStride, 0x18, "hover", "tooltip vector entry size (the tooltip element pointer at +0)")                          \
-    /* ---- equipment slots and inventories ---- */                                                                            \
-    X(equipContainerChildIndex, 5, "gear", "inventory panel child index of the equipment container (shortcut)")                \
+    /* ---- equipment slots and inventories (section 4.5) ---- */                                                              \
     X(uiInventoryPtr, 0x680, "gear", "inventory-bound UI element: -> InventoryStruct (only valid on inventory elements)")      \
     X(uiSlotCell, 0x690, "gear", "inventory-bound UI element: four u32 col, row, w, h of the slot inside its inventory")       \
     X(invDatRow, 0x144, "gear", "InventoryStruct: u32 Inventories.dat row index (the reliable identity)")                      \
@@ -112,10 +93,9 @@ namespace bp {
     X(psdInventoryStride, 0x18, "gear", "player inventory record size: i32 id, pad, -> InventoryStruct, -> second struct")     \
     X(psdInventoryPtr, 0x08, "gear", "player inventory record: -> InventoryStruct")                                            \
     X(invRowRing3, 101, "gear", "Inventories.dat row of Ring3 (the equipment row most likely to move with a patch)")            \
-    /* ---- entities, components, gems ---- */                                                                                 \
+    /* ---- entities, components, gems (section 4.6) ---- */                                                                   \
     X(entityDetails, 0x08, "gems", "entity: -> EntityDetails")                                                                 \
     X(entityComponents, 0x10, "gems", "entity: std::vector<Component*>")                                                       \
-    X(detailsPath, 0x08, "gems", "EntityDetails: std::wstring metadata path")                                                  \
     X(detailsLookup, 0x28, "gems", "EntityDetails: -> component lookup")                                                       \
     X(lookupBuckets, 0x28, "gems", "component lookup: std::vector of buckets")                                                 \
     X(lookupBucketStride, 0x10, "gems", "component lookup bucket size: char* name, i32 index, pad")                            \
@@ -123,18 +103,16 @@ namespace bp {
     X(socketsEntities, 0x30, "gems", "Sockets component: six entity pointers, 0 = empty socket")                               \
     X(socketsCounts, 0x60, "gems", "Sockets component: std::vector<u8>, size = socket count")                                  \
     X(modsGrantedSkills, 0x210, "gems", "Mods component of an item: std::vector<Entity*> of the skill gems it grants")         \
-    X(skillGemLevel, 0x24, "gems", "SkillGem component: u32 the gem's own level")                                              \
     X(invRowSkillSlots, 62, "gems", "Inventories.dat row of SkillSlots1 (the character's skill gems)")                         \
     X(invRowAscendancySkills, 95, "gems", "Inventories.dat row of AscendancySkills1")                                          \
-    /* ---- Skills panel ---- */                                                                                               \
+    /* ---- Skills panel (section 4.7) ---- */                                                                                 \
     X(skillsPanelSlot, 0x798, "skills", "UiRootStruct: -> Skills panel (shortcut: validated by the structural recipe)")        \
     X(bigSocketRow, 0x310, "skills", "big socket element: u32 Inventories.dat row of the skill gem's inventory")               \
     X(bigSocketSlot, 0x314, "skills", "big socket element: u32 slot x of the skill gem")                                       \
     X(supSocketOwnerRow, 0x308, "skills", "support socket element: u32 owner gem's Inventories.dat row")                       \
     X(supSocketOwnerSlot, 0x30C, "skills", "support socket element: u32 owner gem's slot x")                                   \
     X(supSocketIndex, 0x314, "skills", "support socket element: u32 socket index 0..4")                                        \
-    /* ======== end of the gear / skills block ======== */                                                                     \
-    /* ---- the support Gemcutting window (docs/OFFSETS.md section 4.8) ---- */                                                 \
+    /* ---- the support Gemcutting window (section 4.8) ---- */                                                                \
     X(gemcutWindowSlot, 0x7B8, "gemcut", "UiRootStruct: -> support Gemcutting window (shortcut: validated by its combo box; else a search of the root's children)") \
     X(gemcutSelectedItem, 0x348, "gemcut", "Gemcutting window: -> entity of the selected skill gem, 0 = All Gems")              \
     X(gemcutSelectedTab, 0x3D0, "gemcut", "Gemcutting window: -> selected filter tab (a skill tab, or the All Gems tab)")      \
@@ -173,18 +151,15 @@ std::span<const OffsetField> OffsetFields();
 // Where a field's value in use came from (the later file wins).
 enum class OffsetSource : uint8_t { BuiltIn = 0, DataFile = 1, ConfigFile = 2 };
 
-// The largest value a field outside the "diagnostics" group may take. Every offset,
-// index and row of the reference client is far below it (the largest, objScanTo, is 0x9000); a larger
-// value is a typo or a "disable" placeholder such as 0xFFFFFFFF, and the readers' bounds arithmetic is
-// written for plausible offsets only. The diagnostics group holds module RVAs (the vtables) and is
-// never used to read.
+// The largest value a field may take. Every offset, index and row of the game is far below it (the largest
+// default, objScanTo, is 0x9000); a larger value is a typo or a "disable" placeholder such as 0xFFFFFFFF,
+// and the readers' bounds arithmetic is written for plausible offsets only.
 inline constexpr uint32_t kMaxOffsetValue = 0x100000;
 
-// Applies a JSON object text onto `o`. Unknown keys, bad values, values over 0xFFFFFFFF and values
-// over kMaxOffsetValue outside the "diagnostics" group are skipped (the field keeps its value) and
-// named in `warnings` (English, "offsets: ..."). `touched` (optional) is resized to
-// OffsetFields().size() and gets 1 for every field the text set. Returns false, leaving `o` and
-// `touched` untouched, only when the text is not a JSON object. Never throws.
+// Applies a JSON object text onto `o`. Unknown keys, bad values and values over kMaxOffsetValue are
+// skipped (the field keeps its value) and named in `warnings` (English, "offsets: ..."). `touched`
+// (optional) is resized to OffsetFields().size() and gets 1 for every field the text set. Returns false,
+// leaving `o` and `touched` untouched, only when the text is not a JSON object. Never throws.
 bool ParseOffsets(std::string_view jsonText, Offsets& o, std::vector<std::string>* warnings,
                   std::vector<uint8_t>* touched = nullptr);
 

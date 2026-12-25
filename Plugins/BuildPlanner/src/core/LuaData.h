@@ -1,9 +1,8 @@
 #pragma once
-// BuildPlanner - the Lua data reader
-// LuaData.h - reads the data subset of Lua that Path of Building (PoE2) writes its passive tree in
-// (src/TreeData/<version>/tree.lua; from 1_0 on it ships no tree.json) and writes the same value as
-// JSON text, the form of Path of Building's own tree.json, so the tree loader stays JSON-only
-// (TreeData.h, "Update tree data"). Pure, no SDK. Nothing here throws.
+// Reads the data subset of Lua that Path of Building (PoE2) writes its passive tree in
+// (src/TreeData/<version>/tree.lua; not every version folder has a tree.json) and writes the same value as JSON text,
+// the form of Path of Building's own tree.json, so the tree loader stays JSON-only (TreeData.h, "Update tree
+// data"). Pure, no SDK. Nothing here throws.
 //
 // What is read (and nothing else):
 //   chunk   = "return" value, then only whitespace and comments
@@ -25,9 +24,12 @@
 //
 // The input is untrusted (a download): LuaLimits caps the text, the tokens, the nesting and each string,
 // and the parser keeps its own stack (no recursion), so no input can exhaust the thread's stack. The
-// defaults sit about four times above Path of Building's real files, which bounds the memory a hostile
-// text can take in the overlay process, and keep the JSON form under the tree loader's cap (it is at most
-// five times the text: a float such as 9e15 is written out in full; TreeData.h kTreeFileMaxBytes).
+// defaults sit about four times or more above Path of Building's real files, which bounds the memory a hostile
+// text can take in the overlay process, and keep the JSON form under the tree loader's cap (TreeData.h
+// kTreeFileMaxBytes; DownloadNewestTree refuses a larger form anyway). What grows most: a positional value
+// in a table that also has a string key (`1,` -> `"123456":1,`, about 5.5 times, bounded by maxTokens), a
+// float written short (9e14 -> 900000000000000.0, likewise), the escape of a control byte (3 times, bounded
+// by maxBytes). Raise a limit only with lua_data_json_form_is_bounded (tests/TestLuaData.cpp) green.
 #include <cstddef>
 #include <cstdint>
 #include <string>
@@ -63,8 +65,5 @@ struct LuaJsonResult {
 };
 
 LuaJsonResult LuaDataToJson(std::string_view text, const LuaLimits& limits = {});
-
-// "syntax", "too deep", ... (English, for logs and tests).
-const char* LuaProblemName(LuaProblem problem);
 
 } // namespace bp

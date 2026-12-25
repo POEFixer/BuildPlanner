@@ -1,22 +1,13 @@
-// BuildPlanner - the "Build skills" window
+// SkillsWindow.cpp - the "Build skills" info window, through PluginSDK::InfoWindow. The App decides whether it
+// shows (SkillsWindowShown()), the host owns its place and its gear menu.
 // BP_TESTS_EXCLUDE: ImGui + the plugin SDK; not built into tests/.
-// SkillsWindow.cpp - the "Build skills" info window, through PluginSDK::InfoWindow:
-// shown when App::SkillsWindowShown(); closing it through its own menu calls App::CloseSkillsWindow().
 //
-// One row per skill group of the build: a dot in the gem's colour, the skill's name, its level and a
-// mark for "the character has it"; below it the supports as chips, each led by the mark of the Skills
-// tab (tick: socketed, arrow: another tier is socketed, plus: to add). It looks like the cards the
-// overlays draw (dark panel, gold caption, the same chips and marks), in game and out of it. The host
-// owns its place and its gear menu; the mode (always / with the Skills panel / never) is the App's.
+// One row per skill group of the build: a dot in the gem's colour, the skill's name, its level and a mark for "the
+// character has it"; below it the supports as chips, each led by the mark of the Skills tab (tick: socketed, arrow:
+// another tier is socketed, plus: to add). It looks like the cards the overlays draw, in game and out of it.
 //
-// The player cannot scroll it while playing (over the game it takes no mouse), so a list that does not
-// fit the screen is shortened first (Detail): skills the character has complete keep their name row
-// only, then they fold into one closing line, then the other skills show only the supports still to
-// add or to upgrade.
-// Over the game the window never covers a tooltip of the game: it is not drawn while one is on it.
-// Its default place is beside the game's Skills panel, right of the Skills overlay's column of cards
-// when it fits there (never on a side panel while the client is wide enough for both), inside the
-// client at every size.
+// Over the game it takes no mouse while the player plays, so a list that does not fit the screen cannot be scrolled:
+// it is shortened (Detail). And it never covers a tooltip of the game: it is not drawn while one is on it.
 #include "Theme.h"
 #include "Ui.h"
 
@@ -31,9 +22,9 @@ namespace {
 using theme::Em;
 using theme::Mark;
 
-// Where the window was when it was last drawn over the game (client pixels; ok == false: never, or
-// it is shown outside the game). Kept while the window steps aside for a tooltip of the game, so that
-// it does not come back under the same tooltip on the next frame.
+// Where the window was when it was last drawn over the game (client pixels; ok == false: never, or it is shown
+// outside the game). Kept while the window steps aside for a tooltip of the game, so that it does not come back
+// under the same tooltip on the next frame.
 Rect g_lastBox;
 
 Mark SupportMark(const SupportAdvice& s) {
@@ -50,8 +41,8 @@ bool Complete(const GroupAdvice& g) {
     return true;
 }
 
-// `text` as shown: a name template's placeholder dropped, cut to `maxWidth`. Allocates only when the
-// text changes (`scratch` then holds the result).
+// A name as shown: a template's placeholder dropped, cut to `maxWidth`. Allocates only when the text changes
+// (`scratch` then holds the result).
 const char* Shown(const std::string& text, float maxWidth, std::string& scratch) {
     const bool templated = text.find("{0}") != std::string::npos;
     if (!templated && ImGui::CalcTextSize(text.c_str()).x <= maxWidth) return text.c_str();
@@ -59,7 +50,7 @@ const char* Shown(const std::string& text, float maxWidth, std::string& scratch)
     return scratch.c_str();
 }
 
-// The window's columns and sizes, from the font and the texts (never a fixed pixel size).
+// The window's columns and sizes, from the font and the texts.
 struct Metrics {
     float em = 0.0f, rowH = 0.0f, gapX = 0.0f, dotW = 0.0f, markW = 0.0f, levelW = 0.0f;
     float width = 0.0f;        // of the content
@@ -71,7 +62,7 @@ struct Metrics {
 enum class Detail : uint8_t {
     Full = 0,   // every skill with its supports
     Compact,    // a skill the character has complete: its name row only
-    Folded,     // those skills are one closing line ("9 skills are complete")
+    Folded,     // those skills are one closing line (a count)
     Todo        // and the other skills list only the supports that are not socketed yet
 };
 
@@ -219,7 +210,6 @@ void DrawWindow(App& app) {
     const float em = Em();
     const float opacity = app.Config().cardOpacity;
 
-    // Over the game: never on a tooltip of the game. It comes back when the tooltip is gone.
     if (g_lastBox.ok && f.overlayActive) {
         const theme::Avoid tips = theme::GameTooltips(f.pose, f.gearFrame, f.skillsFrame, f.gemcutFrame);
         if (tips.Hits(ImVec2(g_lastBox.x, g_lastBox.y), ImVec2(g_lastBox.w, g_lastBox.h))) return;
@@ -236,20 +226,17 @@ void DrawWindow(App& app) {
     o.title = nullptr;   // title-less, like a card: the host's gear sits in the top right corner on hover
     o.flags = ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_AlwaysAutoResize |
               ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoFocusOnAppearing | ImGuiWindowFlags_NoNav;
-    // Over the game it never takes the mouse while the player plays: it can be moved and scrolled
-    // while the program's menu is shown. Out of the game the host drops these two (PluginInfoWindow.h).
+    // Over the game it never takes the mouse while the player plays: it can be moved and scrolled while the
+    // program's menu is shown. Out of the game the host drops these two flags.
     if (!f.menuVisible) o.flags |= ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoMouseInputs;
-    // The default place (the host keeps the user's own afterwards; it is applied when the window
-    // appears): right beside the game's Skills panel, whose real edge is used when it is on screen, a
-    // little below the top; moved left only as far as it takes to stay inside the client (a 4:3 client
-    // has no room between the two side panels).
-    // When the Skills panel overlay draws its column of cards beside that panel, the window goes right
-    // of the column instead when it fits there whole before the inventory panel: on the column it would
-    // hide those cards, which skip whatever our window covers. Where it does not fit, it stays beside
-    // the panel as before (it lists what the cards say).
-    // The place is decided as if BOTH side panels were open, whatever is open at the moment the window
-    // appears: the window stays where it appeared, and a panel opened later must not find it on top of
-    // itself. A panel that is not on screen counts at its anchored place.
+    // The default place (applied when the window appears; the host keeps the user's own afterwards): right
+    // beside the game's Skills panel, a little below the top; moved left only as far as it takes to stay inside the
+    // client (a 4:3 client has no room between the two side panels). While the Skills overlay's column of cards is on,
+    // right of that column when the window fits there whole before the inventory panel: on the column it would hide
+    // the cards, which skip whatever our window covers.
+    // Decided as if BOTH side panels were open, whatever is open at the moment: the window stays where it appeared,
+    // and a panel opened later must not find it on top of itself. A panel that is not on screen counts at its
+    // anchored place.
     {
         const float margin = PluginUi::SnapPx(em * 0.5f);
         const float anchored = clientH * theme::kSidePanelWidthPerHeight;
@@ -267,8 +254,7 @@ void DrawWindow(App& app) {
         o.defaultPos = ImVec2(PluginUi::SnapPx(x), PluginUi::SnapPx(std::max(margin, clientH * 0.06f)));
     }
 
-    // The list is shortened when it would not fit: the window cannot be scrolled while playing. At
-    // its default place the tallest window ends above the HUD's bars (they begin at 0.857 of the height).
+    // At its default place the tallest window ends above the HUD's bars (they begin at 0.857 of the height).
     const float maxHeight = std::max(em * 12.0f, display.y * 0.76f);
     const ActiveView& av = app.Active();
     const SkillAdvice& advice = app.Skills();
@@ -279,16 +265,16 @@ void DrawWindow(App& app) {
         height = LayOut(nullptr, ImVec2(0.0f, 0.0f), m, av, advice, detail);
     }
 
-    // The window's own look is pushed before it and popped after it ends (PluginInfoWindow.h): the
-    // dark panel of the overlay cards, whatever theme the program uses.
+    // Pushed before the window and popped after it ends (PluginInfoWindow.h): the dark panel of the overlay cards,
+    // whatever theme the program uses.
     ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, PluginUi::SnapPx(em * 0.35f));
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, padding);
     ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 1.0f);
     ImGui::PushStyleColor(ImGuiCol_WindowBg, ImVec4(12.0f / 255.0f, 14.0f / 255.0f, 18.0f / 255.0f, opacity));
     ImGui::PushStyleColor(ImGuiCol_Border, ImVec4(1.0f, 1.0f, 1.0f, 0.14f * opacity));
 
-    // A build with very many skills: the window stops growing at most of the screen and scrolls
-    // (while the program's menu is shown).
+    // Even the shortest list may be too long: the window then stops growing and scrolls (while the program's menu
+    // is shown).
     ImGui::SetNextWindowSizeConstraints(ImVec2(0.0f, 0.0f), ImVec2(FLT_MAX, maxHeight));
 
     bool open = true;
@@ -303,8 +289,8 @@ void DrawWindow(App& app) {
         }
         if (window) {
             try {
-                // One item gives the window its size; the rows are drawn on its draw list (clipped and
-                // scrolled with it). Nothing here opens an ImGui scope.
+                // One item gives the window its size; the rows are drawn on its draw list, clipped and scrolled with
+                // it.
                 const ImVec2 origin = ImGui::GetCursorScreenPos();
                 ImGui::Dummy(ImVec2(m.width, height));
                 LayOut(ImGui::GetWindowDrawList(), origin, m, av, advice, detail);

@@ -1,4 +1,3 @@
-// BuildPlanner - the game's passives that the tree data does not list
 // GamePassives.cpp - see GamePassives.h.
 #include "GamePassives.h"
 
@@ -21,13 +20,19 @@ bool Fail(std::string* error, const std::string& why) {
     return false;
 }
 
+// A graph id (1..65535) under `key` of the entry `what`.
+bool ReadId(const json& e, const char* key, uint16_t& out, const std::string& what, std::string* error) {
+    if (!e.is_object()) return Fail(error, what + " is not an object");
+    const auto id = e.find(key);
+    if (id == e.end() || !id->is_number_unsigned() || id->get<uint64_t>() == 0 || id->get<uint64_t>() > 0xFFFF)
+        return Fail(error, what + " has no " + key + " 1..65535");
+    out = static_cast<uint16_t>(id->get<uint64_t>());
+    return true;
+}
+
 // One {"id", "name"} entry. `what` names it in the error.
 bool ReadOption(const json& e, GameOption& out, const std::string& what, std::string* error) {
-    if (!e.is_object()) return Fail(error, what + " is not an object");
-    const auto id = e.find("id");
-    if (id == e.end() || !id->is_number_unsigned() || id->get<uint64_t>() == 0 || id->get<uint64_t>() > 0xFFFF)
-        return Fail(error, what + " has no id 1..65535");
-    out.id = static_cast<uint16_t>(id->get<uint64_t>());
+    if (!ReadId(e, "id", out.id, what, error)) return false;
     const auto name = e.find("name");
     if (name != e.end()) {
         if (!name->is_string()) return Fail(error, what + " " + std::to_string(out.id) + " has a name that is no text");
@@ -114,6 +119,18 @@ bool ParseImpl(std::string_view text, GamePassives& out, std::string* error) {
             out.choiceOptions.push_back(std::move(opt));
         }
         std::sort(out.choiceOptions.begin(), out.choiceOptions.end(), ById);
+    }
+
+    if (const auto variants = d.find("classVariants"); variants != d.end()) {
+        if (!variants->is_array() || variants->size() > kMaxGameClassVariants)
+            return Fail(error, "classVariants is not a list of at most " + std::to_string(kMaxGameClassVariants));
+        for (const json& o : *variants) {
+            ClassVariant v;
+            if (!ReadId(o, "id", v.id, "a class variant", error) || !ReadId(o, "node", v.node, "a class variant", error)) return false;
+            if (!once(v.id)) return Fail(error, "the id " + std::to_string(v.id) + " is listed twice");
+            out.classVariants.push_back(v);
+        }
+        std::sort(out.classVariants.begin(), out.classVariants.end(), [](const ClassVariant& a, const ClassVariant& b) { return a.id < b.id; });
     }
     return true;
 }

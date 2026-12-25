@@ -1,5 +1,4 @@
-// BuildPlanner - capped JSON file read and atomic write
-// JsonFile.cpp - see JsonFile.h. Win32 file I/O with wide paths only.
+// See JsonFile.h. Win32 file I/O with wide paths only.
 #include "JsonFile.h"
 
 #ifndef NOMINMAX
@@ -112,6 +111,45 @@ FileRead ReadFileCapped(const std::filesystem::path& path, size_t maxBytes) {
     }
 }
 
+FileRead ReadFilePatient(const std::filesystem::path& path, size_t maxBytes) {
+    FileRead r = ReadFileCapped(path, maxBytes);
+    for (int attempt = 0; attempt < kLoadRetries && r.status == FileStatus::IoError; ++attempt) {
+        Sleep(kLoadRetryMs);
+        r = ReadFileCapped(path, maxBytes);
+    }
+    return r;
+}
+
+AsideResult MoveFileAside(const std::filesystem::path& file, const std::filesystem::path& aside, unsigned long* winError) {
+    const auto failed = [winError](DWORD code) {
+        if (winError) *winError = code;
+        return AsideResult::Failed;
+    };
+    const auto gone = [](DWORD code) { return code == ERROR_FILE_NOT_FOUND || code == ERROR_PATH_NOT_FOUND; };
+    try {
+        const DWORD attrs = GetFileAttributesW(file.c_str());
+        if (attrs == INVALID_FILE_ATTRIBUTES) {
+            const DWORD e = GetLastError();
+            return gone(e) ? AsideResult::Done : failed(e);
+        }
+        if ((attrs & FILE_ATTRIBUTE_DIRECTORY) != 0) return AsideResult::Folder;
+        // Two bad loads in a row never cost the user the first file. When the older copy cannot be moved
+        // (its ".old" name is a folder, or held by another program) the newer file takes its name: the
+        // save must not be refused for an old copy's sake.
+        const DWORD asideAttrs = GetFileAttributesW(aside.c_str());
+        if (asideAttrs != INVALID_FILE_ATTRIBUTES && (asideAttrs & FILE_ATTRIBUTE_DIRECTORY) == 0) {
+            std::filesystem::path older = aside;
+            older += L".old";
+            MoveFileExW(aside.c_str(), older.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH);
+        }
+        if (MoveFileExW(file.c_str(), aside.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) return AsideResult::Done;
+        const DWORD e = GetLastError();
+        return gone(e) ? AsideResult::Done : failed(e);   // gone: another program took it away meanwhile
+    } catch (...) {
+        return failed(ERROR_NOT_ENOUGH_MEMORY);
+    }
+}
+
 bool WriteFileAtomic(const std::filesystem::path& path, std::string_view bytes, std::string* error) {
     try {
         if (path.empty()) {
@@ -156,8 +194,8 @@ bool WriteFileAtomic(const std::filesystem::path& path, std::string_view bytes, 
                 return false;
             }
         }
-        // ReplaceFileW keeps the target's attributes and is atomic on NTFS; it needs an existing
-        // target, so the first write moves the temporary file into place instead.
+        // ReplaceFileW keeps the target's attributes and is atomic on NTFS, but it needs an existing target:
+        // the first write (and a replace it refuses) moves the temporary file into place instead.
         if (ReplaceFileW(path.c_str(), tmp.c_str(), nullptr, REPLACEFILE_IGNORE_MERGE_ERRORS, nullptr, nullptr)) return true;
         const DWORD replaceError = GetLastError();
         if (MoveFileExW(tmp.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) return true;

@@ -1,19 +1,9 @@
-// BuildPlanner - the game's own Build Planner .build file
-// BuildFile.cpp - see BuildFile.h. The JSON shape follows GGG's Build Planner documentation
-// (pathofexile.com/developer/docs/game, "Build Planner") and Path of Building (PoE2)'s writer
-// (src/Modules/BuildExportPoE2.lua).
-//
-// Decisions the header leaves open:
+// BuildFile.cpp - see BuildFile.h. Decisions the header leaves open:
 //  - Keys in the order of GGG's example: name, author, ascendancy, passives, skills, inventory_slots;
 //    "skills" and "inventory_slots" are always arrays (PoB forces them, the loader wants [] not {}),
 //    "passives" too whenever the stage has a tree and tree data is loaded.
 //  - Every passive is an object (also without weapon_set / additional_text), in passive-id order; a
 //    variant id and its base id are one passive.
-//  - "+5 to any Attribute" nodes for which the build picks an attribute get that choice as
-//    additional_text ("<red>{+5 to Strength}", green Dexterity, blue Intelligence), after the author's
-//    note when there is one: the game's planner shows nothing else that tells the choice. A
-//    variant-choice passive (kNodeVariantChoice) the build names a pick for gets the option's name
-//    there the same way (plain text; BuildSpec::variants, only an option of that node).
 //  - Item text as PoB's ItemAdditionalText: a bold rarity-coloured header (rare / unique: name, then
 //    base on its own line), an empty line, then enchant, rune, implicit and explicit lines, each in
 //    PoB's colour for its kind (<rgb(R, G, B)>{...}). Braces are removed from every text we write,
@@ -120,6 +110,8 @@ ojson Passives(const BuildSpec& spec, const PassiveTree& tree) {
     ojson out = ojson::array();
     std::vector<uint32_t> done;
     std::vector<uint16_t> ids = spec.nodes;
+    const std::vector<uint16_t> picked = PickedOptionNodes(tree, spec);
+    ids.insert(ids.end(), picked.begin(), picked.end());
     std::sort(ids.begin(), ids.end());
     for (const uint16_t id : ids) {
         const uint32_t i = tree.IndexOf(id);
@@ -131,6 +123,7 @@ ojson Passives(const BuildSpec& spec, const PassiveTree& tree) {
         e["id"] = node.stringId;
         if (Listed(tree, spec.weaponSet1, i)) e["weapon_set"] = 1;
         else if (Listed(tree, spec.weaponSet2, i)) e["weapon_set"] = 2;
+        else if (Listed(tree, spec.weaponSet3, i)) e["weapon_set"] = 3;
         std::string text;
         for (const SpecNote& n : spec.notes)
             if (tree.IndexOf(n.nodeId) == i && !n.text.empty()) {
@@ -157,9 +150,9 @@ ojson Passives(const BuildSpec& spec, const PassiveTree& tree) {
     return out;
 }
 
-ojson Skills(const StoredBuild& build, int skillSet) {
+ojson Skills(const StoredBuild& build, int skillSet, const GemData* gems) {
     ojson out = ojson::array();
-    const SkillAdvice adv = MatchSkills(build, skillSet, nullptr, nullptr, false);
+    const SkillAdvice adv = MatchSkills(build, skillSet, nullptr, gems, false);
     if (adv.skillSet < 0) return out;
     const BuildSkillSet& set = build.skillSets[static_cast<size_t>(adv.skillSet)];
     for (const GroupAdvice& ga : adv.groups) {
@@ -319,11 +312,11 @@ std::string BuildFileName(std::string_view buildName) {
 }
 
 std::string BuildFileJson(const StoredBuild& build, const ActiveSets& sets, const PassiveTree* tree,
-                          std::string_view stageTitle) {
+                          std::string_view stageTitle, const GemData* gems) {
     try {
         const BuildSpec* spec = (sets.spec >= 0 && static_cast<size_t>(sets.spec) < build.specs.size())
                                     ? &build.specs[static_cast<size_t>(sets.spec)] : nullptr;
-        ojson skills = Skills(build, sets.skillSet);
+        ojson skills = Skills(build, sets.skillSet, gems);
         ojson slots = Slots(build, sets.itemSet);
         if (!spec && skills.empty() && slots.empty()) return {};
         ojson root;

@@ -1,27 +1,21 @@
-// BuildPlanner - one HTTPS request (WinHTTP): POE1Fixer PassiveTreePlanner's Http.cpp,
-// ported as is, plus the host allow-list and the POST.
-// Http.cpp - see Http.h. WinHTTP in asynchronous mode, one request per call; every handle is closed by
-// RAII. A GET's redirects are followed by hand (WinHTTP's own redirect policy is NEVER) so each hop is
-// checked against the https:443 rule and the allow-list again; a POST follows none. No cookies, no
-// automatic Windows logon; headers: WinHTTP's own (Host, Connection, Content-Length), Accept-Encoding
-// from the decompression option, a generic User-Agent and a POST's Content-Type. The decisions on an
-// answer (status, redirect target, size) are the pure functions of Http.h, which the tests pin.
+// See Http.h. WinHTTP in asynchronous mode, one request per call; RAII closes every handle. A GET's redirects
+// are followed by hand (WinHTTP's own redirect policy is NEVER), so each hop meets the https:443 rule and the
+// allow-list again.
 //
-// Why asynchronous: a synchronous WinHTTP call blocks for up to a whole timeout (DNS, TCP connect, the
-// TLS handshake, the wait for the response or for body data), and nothing reliable ends it early.
-// Measured 2026-11-13 against a local listener that accepts and never answers, with the call blocked
-// in the TLS handshake: closing the SESSION or the CONNECT handle from another thread does not abort
-// it (63 s after the close, at the timeout); closing the REQUEST handle does (at once, error 12017),
-// but from another thread that is a race, since the handle can be closed between a check and the
-// next call made with it. In asynchronous mode each operation is started, then HttpGet's thread waits
-// for its completion while polling `cancel` every kCancelPollMs; on cancel that same thread closes the
-// request handle, which is how WinHTTP documents cancelling an asynchronous request. So exactly one
-// thread calls WinHTTP with each handle and closes it, exactly once, and never uses it afterwards.
-// The status callback (on WinHTTP's threads) only stores a completion in a refcounted Completion and
-// signals; ReadData writes into the Completion's own buffer, so a cancelled read can never write into
-// memory HttpSend has released. A POST's body and its header live in the Completion too, so WinHTTP may
-// read them until it lets the request go, whenever that is. Closing the request waits (bounded) for its
-// HANDLE_CLOSING callback, so normally no callback for it is still running when HttpSend returns.
+// Why asynchronous: a synchronous WinHTTP call blocks for up to a whole timeout, and nothing reliable ends it
+// early. Measured 2026-11-13 with a call blocked in the TLS handshake: closing the SESSION or the CONNECT
+// handle from another thread does not abort it; closing the REQUEST handle does, but from another thread that
+// is a race (the handle can be closed between a check and the next call made with it). So each operation is
+// started, HttpSend's thread waits for its completion while polling `cancel` every kCancelPollMs, and on
+// cancel that same thread closes the request handle, which is how WinHTTP documents cancelling an
+// asynchronous request: one thread calls WinHTTP with each handle, closes it once and never uses it again.
+//
+// Memory and unload: the status callback (on WinHTTP's threads) only stores a completion in a refcounted
+// Completion and signals. Whatever WinHTTP may still read or write after a cancel (ReadData's buffer, a
+// POST's header and body) lives in the Completion too. Closing the request waits (bounded) for its
+// HANDLE_CLOSING callback; that callback still has a few instructions to run then, so HttpSend last waits for
+// the session's end (SessionEnd): when it returns, no WinHTTP thread is inside this module and the plugin's
+// DLL may be unloaded.
 #include "Http.h"
 
 #ifndef NOMINMAX
@@ -50,7 +44,8 @@ constexpr DWORD kMaxLocationBytes = 32 * 1024;
 constexpr DWORD kReadChunk = 256 * 1024;
 constexpr uint32_t kMaxSetupTimeoutMs = 15000;   // resolve / connect / send; receive keeps the caller's timeout
 constexpr DWORD kCancelPollMs = 50;
-constexpr DWORD kCloseWaitMs = 5000;   // for HANDLE_CLOSING after closing a request (normally immediate)
+constexpr DWORD kCloseWaitMs = 5000;   // for HANDLE_CLOSING after closing a request, and for the session's end
+                                       // after that (normally immediate, under a millisecond after a cancel)
 
 class Handle {
 public:
@@ -67,11 +62,36 @@ private:
     HINTERNET h_;
 };
 
+// Waits, once the session handle is closed, until WinHTTP has returned from the session's last callback:
+// it sets the event of WINHTTP_OPTION_UNLOAD_NOTIFY_EVENT from its own code after that. Declare it BEFORE the
+// session's Handle, so that it is destroyed after it.
+class SessionEnd {
+public:
+    SessionEnd() = default;
+    ~SessionEnd() {
+        if (!event_) return;
+        // On a timeout the handle is left open: WinHTTP may still set the event.
+        if (!armed_ || WaitForSingleObject(event_, kCloseWaitMs) == WAIT_OBJECT_0) CloseHandle(event_);
+    }
+    SessionEnd(const SessionEnd&) = delete;
+    SessionEnd& operator=(const SessionEnd&) = delete;
+
+    // Without the option (refused, or no event) there is no wait.
+    void Watch(HINTERNET session) {
+        event_ = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+        armed_ = event_ && WinHttpSetOption(session, WINHTTP_OPTION_UNLOAD_NOTIFY_EVENT, &event_, sizeof(event_)) != FALSE;
+    }
+
+private:
+    HANDLE event_ = nullptr;
+    bool armed_ = false;
+};
+
 bool Cancelled(const std::atomic<bool>* cancel) { return cancel && cancel->load(std::memory_order_relaxed); }
 
-// The completion state of one asynchronous request. Two references: HttpGet's (AsyncRequest) and the
+// The completion state of one asynchronous request. Two references: HttpSend's (AsyncRequest) and the
 // callback side's, which the HANDLE_CLOSING callback releases (WinHTTP's last callback for a handle).
-// The callback writes `what` / `error` / `bytes` before SetEvent(done) and HttpGet reads them after
+// The callback writes `what` / `error` / `bytes` before SetEvent(done) and HttpSend reads them after
 // waiting on it; one operation is outstanding at a time.
 struct Completion {
     std::atomic<long> refs{2};
@@ -131,8 +151,7 @@ public:
     AsyncRequest(const AsyncRequest&) = delete;
     AsyncRequest& operator=(const AsyncRequest&) = delete;
 
-    // Opens a request with `verb` (L"GET" / L"POST") for `object` and registers the status callback.
-    // 0, or the error.
+    // Opens a request for `object` and registers the status callback. 0, or the error.
     DWORD Open(HINTERNET connect, const wchar_t* verb, const wchar_t* object) {
         h_ = WinHttpOpenRequest(connect, verb, object, nullptr, WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES, WINHTTP_FLAG_SECURE);
         if (!h_) return LastError();
@@ -259,7 +278,7 @@ std::string ErrorText(const char* what, DWORD code) {
     case ERROR_WINHTTP_SECURE_FAILURE: return "the secure connection failed (certificate or TLS error)";
     case ERROR_WINHTTP_INVALID_URL:
     case ERROR_WINHTTP_UNRECOGNIZED_SCHEME: return "the URL is not valid";
-    case ERROR_WINHTTP_OPERATION_CANCELLED: return "cancelled";
+    case ERROR_WINHTTP_OPERATION_CANCELLED: return std::string(what) + ": the request was aborted";   // not by our flag
     case ERROR_WINHTTP_INVALID_SERVER_RESPONSE: return "the server sent an invalid response";
     default: return std::string(what) + " failed (WinHTTP error " + std::to_string(code) + ")";
     }
@@ -338,8 +357,7 @@ std::wstring QueryLocation(HINTERNET request) {
     return buf.substr(lead);
 }
 
-// Resolves a Location against the current https target (RFC 3986 reference forms, without dot
-// segment removal: the server sees the path as given).
+// HttpResolveLocation (Http.h) on wide text.
 std::wstring Resolve(const Target& base, std::wstring loc) {
     loc = StripFragment(std::move(loc));
     if (StartsWithIW(loc, L"https://") || StartsWithIW(loc, L"http://")) return loc;   // http is refused by CrackHttps
@@ -418,7 +436,6 @@ HttpStep HttpStepForStatus(int status, bool post, int hop) {
         return s;
     }
     if (status == 301 || status == 302 || status == 303 || status == 307 || status == 308) {
-        // A POST is never sent again elsewhere: the caller sees the redirect as a failure.
         if (post) s.error = "the server redirected the POST request (HTTP status " + std::to_string(status) + "): not followed";
         else if (hop >= kMaxRedirects) s.error = "too many redirects";
         else s.next = HttpNext::FollowRedirect;
@@ -456,18 +473,7 @@ std::string HttpResolveLocation(const std::string& baseUrl, const std::string& l
 
 bool HttpBodyFits(size_t have, size_t more, size_t maxBytes) { return have <= maxBytes && more <= maxBytes - have; }
 
-HttpResult HttpGet(const std::string& url, size_t maxBytes, uint32_t timeoutMs, const std::atomic<bool>* cancel,
-                   std::span<const std::string_view> allowedHosts) {
-    try {
-        HttpRequest req;
-        req.url = url;
-        return HttpSend(req, maxBytes, timeoutMs, cancel, allowedHosts);
-    } catch (...) {
-        HttpResult r;
-        r.error = "out of memory";
-        return r;
-    }
-}
+bool HttpBodyComplete(size_t got, bool haveLength, size_t length) { return !haveLength || got >= length; }
 
 HttpResult HttpSend(const HttpRequest& req, size_t maxBytes, uint32_t timeoutMs, const std::atomic<bool>* cancel,
                     std::span<const std::string_view> allowedHosts) {
@@ -479,9 +485,10 @@ HttpResult HttpSend(const HttpRequest& req, size_t maxBytes, uint32_t timeoutMs,
         r.error = std::move(e);
         return r;
     };
-    // A failed WinHTTP operation: "cancelled" when it was aborted for the flag, else its own text.
+    // A failed WinHTTP operation: "cancelled" only when the flag is set (Finish aborts for nothing else),
+    // else its own text.
     auto failCall = [&](const char* what, DWORD code) {
-        if (code == ERROR_WINHTTP_OPERATION_CANCELLED || Cancelled(cancel)) return fail("cancelled");
+        if (Cancelled(cancel)) return fail("cancelled");
         return fail(ErrorText(what, code));
     };
     try {
@@ -496,12 +503,14 @@ HttpResult HttpSend(const HttpRequest& req, size_t maxBytes, uint32_t timeoutMs,
         if (!HostAllowed(target.host, allowedHosts)) return fail("the host " + NarrowAscii(target.host) + " is not allowed");
         if (Cancelled(cancel)) return fail("cancelled");
 
+        SessionEnd ended;   // declared before `session`: waits after the session handle is closed
         HINTERNET hs = WinHttpOpen(kUserAgent, WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS,
                                    WINHTTP_FLAG_ASYNC);
         if (!hs)
             hs = WinHttpOpen(kUserAgent, WINHTTP_ACCESS_TYPE_DEFAULT_PROXY, WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, WINHTTP_FLAG_ASYNC);
         const Handle session(hs);
         if (!session) return fail(ErrorText("opening WinHTTP", GetLastError()));
+        ended.Watch(session.get());
         const int setupMs = static_cast<int>(std::clamp<uint32_t>(timeoutMs, 1u, kMaxSetupTimeoutMs));
         const int receiveMs = static_cast<int>(std::clamp<uint32_t>(timeoutMs, 1u, static_cast<uint32_t>(INT_MAX)));
         if (!WinHttpSetTimeouts(session.get(), setupMs, setupMs, setupMs, receiveMs))
@@ -547,9 +556,10 @@ HttpResult HttpSend(const HttpRequest& req, size_t maxBytes, uint32_t timeoutMs,
 
             DWORD contentLength = 0;
             len = sizeof(contentLength);
-            if (WinHttpQueryHeaders(request.get(), WINHTTP_QUERY_CONTENT_LENGTH | WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_HEADER_NAME_BY_INDEX,
-                                    &contentLength, &len, WINHTTP_NO_HEADER_INDEX))
-                r.body.reserve(std::min<size_t>(contentLength, maxBytes));   // a hint only: the cap below is what counts
+            // Fails for a chunked answer and for a compressed one: WinHTTP drops the header it no longer fits.
+            const bool haveLength = WinHttpQueryHeaders(request.get(), WINHTTP_QUERY_CONTENT_LENGTH | WINHTTP_QUERY_FLAG_NUMBER,
+                                                        WINHTTP_HEADER_NAME_BY_INDEX, &contentLength, &len, WINHTTP_NO_HEADER_INDEX) != FALSE;
+            if (haveLength) r.body.reserve(std::min<size_t>(contentLength, maxBytes));   // a hint only: the cap below is what counts
             for (;;) {
                 if (Cancelled(cancel)) return fail("cancelled");
                 e = request.Finish(WinHttpQueryDataAvailable(request.get(), nullptr), WINHTTP_CALLBACK_STATUS_DATA_AVAILABLE, cancel);
@@ -565,6 +575,8 @@ HttpResult HttpSend(const HttpRequest& req, size_t maxBytes, uint32_t timeoutMs,
                 if (got == 0) break;
                 r.body.append(reinterpret_cast<const char*>(request.buffer()), got);
             }
+            // WinHTTP reports a connection that closed early as an ordinary end of the data.
+            if (!HttpBodyComplete(r.body.size(), haveLength, contentLength)) return fail("the connection ended before the whole answer arrived");
             r.error.clear();
             return r;
         }

@@ -1,12 +1,11 @@
 #pragma once
-// BuildPlanner - an IGame replaying a capture file (.mem)
-// FixtureGame - an IGame that replays a capture file (.mem) instead of a live game: the game of the
-// unit tests and of the demo mode (CLAUDE.md "Demo mode"). Pure: no SDK, no ImGui.
+// An IGame that replays a capture file (.mem) instead of a live game: the game of the unit tests and of the
+// demo mode (CLAUDE.md "Demo mode"). Pure: no SDK, no ImGui.
 //
 // A capture holds the memory regions the readers read (made by tools/make_fixture.py from a full
 // snapshot of the client), the UiElementBase offsets of the captured build (so UiRead / UiChildren /
 // UiRect answer like the host), the client size and the game status at the moment of the capture.
-// The file format is this module's own; it is documented at the top of FixtureGame.cpp.
+// The file format is documented at the top of FixtureGame.cpp.
 //
 // Threads: the object returned by OpenFixtureGame is immutable and safe for the render and the watcher
 // thread at the same time, like every IGame.
@@ -23,8 +22,6 @@ namespace bp {
 
 // Opens a capture file. nullptr and *error (English, for the log) on failure.
 std::unique_ptr<IGame> OpenFixtureGame(const std::filesystem::path& file, std::string* error);
-
-// ---- deriving a modified game from a capture (tests) ----
 
 // Bytes laid over the capture. A patch wins over the captured bytes it overlaps and makes its bytes
 // readable also where the capture has none (a fake object at a fake address).

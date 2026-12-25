@@ -1,8 +1,7 @@
-// BuildPlanner - the Display tab
+// TabDisplay.cpp - the Display tab: every overlay part as a toggle, the sliders, the state colours, the "Build
+// skills" window's mode and hotkey, and the reset of the whole tab. A control that depends on another one is
+// dimmed while that one is off, never hidden.
 // BP_TESTS_EXCLUDE: ImGui + the plugin SDK; not built into tests/.
-// TabDisplay.cpp - the Display tab: every overlay part as a toggle, the sliders, the
-// state colours with their resets, the "Build skills" window's mode and hotkey, and the reset of
-// the whole tab. A control that depends on another one is dimmed while that one is off, never hidden.
 #include "SettingsCommon.h"
 #include "Theme.h"
 #include "Ui.h"
@@ -14,14 +13,13 @@ using I18n::Tr;
 using I18n::TrF;
 using I18n::TrId;
 
-// One checkbox bound to a setting; returns true when it changed.
 bool Toggle(const char* labelKey, const char* id, bool& value, const char* tipKey) {
     return PluginUi::Check(Tr(labelKey), id, &value, Tr(tipKey));
 }
 
-// A block of checkboxes in two columns when the page is wide enough, else stacked. `draw(i)` draws
-// the i-th of `count` checkboxes and returns true when it changed. The columns are filled top-down
-// (first half left), so the reading order is the same as when stacked.
+// A block of checkboxes in two columns when the page is wide enough, else stacked. `draw(i)` draws the i-th of
+// `count` and returns true when it changed. The columns are filled top-down (first half left), so the reading
+// order is the same as when stacked.
 template <class Draw>
 bool Checks(const char* id, int count, Draw draw) {
     bool changed = false;
@@ -57,7 +55,6 @@ bool TreeCard(Settings& s) {
         case 1: return Toggle(I18n::Key("display_tooltip"), "bpTreeTip", s.showTreeTooltip, I18n::Key("display_tooltip_tip"));
         case 2: return Toggle(I18n::Key("display_lines"), "bpLines", s.showLines, I18n::Key("display_lines_tip"));
         case 3: {
-            // Curved lines are a way to draw the lines: nothing to curve while they are off.
             const sui::Disabled noLines(!s.showLines);
             return Toggle(I18n::Key("display_curved"), "bpCurved", s.curvedLines, I18n::Key("display_curved_tip"));
         }
@@ -74,8 +71,8 @@ bool TreeCard(Settings& s) {
     const PluginUi::LabelColumn col({Tr("display_numbers"), Tr("display_line_width"), Tr("display_ring_scale")});
     changed |= PluginUi::SliderIntRow(col, Tr("display_numbers"), "##bpNumbers", &s.numbersShown, Settings::kNumbersMin,
                                       Settings::kNumbersMax, "%d", Tr("display_numbers_tip"));
-    // The width also sets the rings' outline (OverlayTree baseThick), so it stays usable while the
-    // lines are off.
+    // The width also sets the rings' outline (OverlayTree baseThick), so it stays usable while the lines are
+    // off.
     changed |= PluginUi::SliderFloatRow(col, Tr("display_line_width"), "##bpLineWidth", &s.lineWidth, Settings::kLineWidthMin,
                                         Settings::kLineWidthMax, "%.1f", Tr("display_line_width_tip"));
     changed |= PluginUi::SliderFloatRow(col, Tr("display_ring_scale"), "##bpRingScale", &s.ringScale, Settings::kRingScaleMin,
@@ -115,8 +112,7 @@ bool ColorsCard(Settings& s) {
         PluginUi::Tip(Tr(row.tipKey));
         ImGui::SameLine();
         {
-            // The reset is there for every colour and lights up for the ones that were changed. Its
-            // text gives way to an icon when the line has no room for it (a long translation).
+            // The button's text gives way to an icon when the line has no room for it (a long translation).
             const sui::Disabled same(s.*(row.member) == defaults.*(row.member));
             const char* label = TrId("display_color_reset");
             const bool fits = PluginUi::ButtonWidth(label) <= ImGui::GetContentRegionAvail().x;
@@ -151,7 +147,7 @@ bool SkillsCard(App& app, Settings& s) {
     ImGui::Spacing();
     const PluginUi::LabelColumn col({Tr("display_window_mode"), Tr("display_window_hotkey")});
     {
-        // Listed from "least" to "most", the default first; the stored values keep their meaning.
+        // Listed from "least" to "most", the default first.
         static constexpr SkillsWindowMode kModes[] = {SkillsWindowMode::Never, SkillsWindowMode::WithSkillsPanel, SkillsWindowMode::Always};
         const char* const names[] = {Tr("display_window_never"), Tr("display_window_with_panel"), Tr("display_window_always")};
         int choice = 0;
@@ -188,7 +184,7 @@ bool SkillsCard(App& app, Settings& s) {
     return changed;
 }
 
-bool GeneralCard(App& app, Settings& s, bool* reset) {
+bool GeneralCard(Settings& s, bool* reset) {
     bool changed = false;
     const sui::Card card("##bp_display_general");
     PluginUi::Heading(ICON_FA_SLIDERS, Tr("display_general_title"));
@@ -204,7 +200,6 @@ bool GeneralCard(App& app, Settings& s, bool* reset) {
         PluginUi::Tip(Tr("display_reset_tip"));
     }
     if (PluginUi::ConfirmPopup("##bpResetDisplay", Tr("display_reset_confirm"), Tr("display_reset_yes"))) *reset = true;
-    (void)app;
     return changed;
 }
 
@@ -222,7 +217,7 @@ void DrawTabDisplay(App& app) {
     ImGui::Spacing();
     changed |= SkillsCard(app, s);
     ImGui::Spacing();
-    changed |= GeneralCard(app, s, &reset);
+    changed |= GeneralCard(s, &reset);
     if (reset) app.ResetDisplay();
     else if (changed) app.ConfigChanged();
 }

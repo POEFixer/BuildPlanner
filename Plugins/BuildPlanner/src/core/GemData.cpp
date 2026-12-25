@@ -1,4 +1,3 @@
-// BuildPlanner - the gem table (data/gems.json)
 // GemData.cpp - see GemData.h. The file is shipped data, but it is still read defensively: a row
 // that does not fit the format is skipped, never trusted half-way.
 #include "GemData.h"
@@ -93,8 +92,6 @@ bool GemData::Parse(std::string_view text, std::string* error) {
     m_byNameKind[1].clear();
     m_bySkill.clear();
     m_bySkillLower.clear();
-    m_source.clear();
-    m_commit.clear();
     auto fail = [&](const char* why) {
         m_gems.clear();
         m_byId.clear();
@@ -103,8 +100,6 @@ bool GemData::Parse(std::string_view text, std::string* error) {
         m_byNameKind[1].clear();
         m_bySkill.clear();
         m_bySkillLower.clear();
-        m_source.clear();
-        m_commit.clear();
         if (error) *error = why;
         return false;
     };
@@ -113,11 +108,6 @@ bool GemData::Parse(std::string_view text, std::string* error) {
         const json doc = json::parse(text.begin(), text.end(), nullptr, false);
         if (doc.is_discarded()) return fail("the gem table is not valid JSON");
         if (!doc.is_object()) return fail("the gem table is not a JSON object");
-        if (const auto meta = doc.find("bp_meta"); meta != doc.end() && meta->is_object()) {
-            std::string s;
-            if (Field(*meta, "source", s, false)) m_source = s;
-            if (Field(*meta, "commit", s, false)) m_commit = s;
-        }
         const auto list = doc.find("gems");
         if (list == doc.end() || !list->is_array()) return fail("the gem table has no \"gems\" list");
         m_gems.reserve(std::min(list->size(), kMaxGemRows));
@@ -134,6 +124,9 @@ bool GemData::Parse(std::string_view text, std::string* error) {
             const auto support = row.find("support");
             if (support != row.end() && !support->is_boolean()) continue;
             g.support = support != row.end() && support->get<bool>();
+            const auto meta = row.find("meta");
+            if (meta != row.end() && !meta->is_boolean()) continue;
+            g.meta = meta != row.end() && meta->get<bool>();
             g.activeSkills = g.support ? 0 : 1;
             if (const auto actives = row.find("actives"); actives != row.end()) {
                 if (!actives->is_number_integer()) continue;
@@ -162,9 +155,8 @@ bool GemData::Parse(std::string_view text, std::string* error) {
             m_gems.push_back(std::move(g));
         }
         if (m_gems.empty()) return fail("the gem table holds no gem");
-        // A first tier without a numeral: "Pin" is tier 1 when "Pin II" exists and is of the same kind (a
-        // support beside a support). An active gem named like a support's second tier is the skill that
-        // support triggers ("Impaling Blade" beside the support "Impaling Blade II"), not its first tier.
+        // First tiers without a numeral (GemData.h "Tiers of support gems"): "Pin" beside "Pin II" of the
+        // same kind.
         std::unordered_set<std::string> secondTiers[2];   // [support]
         for (const GemInfo& g : m_gems)
             if (g.tier == 2) secondTiers[g.support ? 1 : 0].insert(g.tierBase);

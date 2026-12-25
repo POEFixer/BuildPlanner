@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-# BuildPlanner - the Lua data reader the data tools share
 # lua_literal.py - reads the data subset of Lua that Path of Building Community (PoE2) writes its data
 # files in (src/Data/Gems.lua, src/TreeData/<version>/tree.lua): one `return { ... }` chunk of nested
 # tables, double-quoted strings, numbers, true / false / nil, and comments. Anything else (code, long

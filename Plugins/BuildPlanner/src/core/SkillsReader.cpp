@@ -2,12 +2,11 @@
 // SkillsReader.cpp - see SkillsReader.h. Reads the game READ-ONLY through IGame; every count, pointer
 // and string that comes from the game is checked before it is used.
 //
-// tools/make_fixture.py (record_skills) mirrors these reads. The order of one tick: the panel (its
-// discovery, the open bit, the cheap block identity, the full block read when due), then the
-// character's skills when due (a row a block named this tick is walked at once), then the state
-// is composed (blocks matched to skills) and published when it differs from the last one.
-// The tooltip source (the game's UI manager, GearReader.h) is looked up when the area changes
-// and checked again every 2 s.
+// tools/make_fixture.py (record_skills) mirrors these reads: a read added here is missing in the captures
+// until it is added there. The order of one tick: the panel first, then the character's skills when due (so
+// a row a block named this tick is walked at once), then the state is composed (blocks matched to skills)
+// and published when it differs from the last one. A tick that changed none of its parts (ComposeKey)
+// composes nothing.
 #include "SkillsReader.h"
 
 #include <algorithm>
@@ -32,14 +31,12 @@ constexpr size_t kMaxRootChildren = 512;
 constexpr size_t kMaxBigSocketChildren = 16;
 constexpr int kBlockChildren = 7;
 constexpr int64_t kBlocksMs = 250, kSkillsOpenMs = 500, kSkillsClosedMs = 2000;
-// A failed character read is retried after 250 ms (a torn read while a gem moves), after 2 s once ten
-// reads in a row failed (an offset that moved: no constant load).
+// Fast: a torn read while a gem moves. Slow once kSkillsFastRetries failed: an offset that moved.
 constexpr int64_t kSkillsRetryMs = 250, kSkillsSlowRetryMs = 2000;
 constexpr int kSkillsFastRetries = 10;
 constexpr size_t kMaxCachedItems = 4096, kMaxCachedTypes = 1024;
 constexpr size_t kMaxExtraRows = 8;
 constexpr int kGrantedStrikes = 3;   // consecutive failed reads of one item's granted skills before they are dropped
-constexpr uint32_t kMaxGemLevel = 40;
 constexpr uint32_t kMaxDatRow = 4096;
 constexpr int64_t kTooltipSourceMs = 2000;
 
@@ -53,10 +50,9 @@ std::string CapUtf8(const std::string& s, size_t max) {
     return s.substr(0, n);
 }
 
-// u32 fields at base + each offset: one read over their span when it is small (the reference
-// layout), else one read per field. The span is computed in 64 bits: an offset near 0xFFFFFFFF
-// (config/offsets.json) would wrap `o + 4` in 32 bits, pass the span test and copy from ~4 GB past
-// `buf` (an access violation on the watcher thread, which no catch(...) stops).
+// u32 fields at base + each offset: one read over their span when it is small (the reference layout), else
+// one read per field. The span is 64-bit: an offset near 0xFFFFFFFF would wrap `o + 4` in 32 bits, pass the
+// span test and copy from ~4 GB past `buf` (an access violation, which no catch(...) stops).
 bool ReadU32s(IGame& g, uint64_t base, std::initializer_list<uint32_t> offs, uint32_t* out) {
     uint64_t lo = UINT64_MAX, hi = 0;
     for (const uint32_t o : offs) {
@@ -88,7 +84,7 @@ bool NameMatches(const std::string& header, const std::string& gemName) {
 }
 
 bool SameGem(const CharGem& a, const CharGem& b) {
-    return a.present == b.present && a.entity == b.entity && a.gemId == b.gemId && a.name == b.name && a.level == b.level;
+    return a.present == b.present && a.entity == b.entity && a.gemId == b.gemId && a.name == b.name;
 }
 
 bool SameSkill(const CharSkill& a, const CharSkill& b) {
@@ -108,10 +104,8 @@ bool SameSkills(const std::vector<CharSkill>& a, const std::vector<CharSkill>& b
 }
 
 bool SameBlock(const SkillBlockUi& a, const SkillBlockUi& b) {
-    return a.element == b.element && a.header == b.header && a.headerRow == b.headerRow && a.bigSocket == b.bigSocket &&
-           a.sockets == b.sockets &&
-           a.socketCount == b.socketCount && a.filled == b.filled && a.skill == b.skill && a.socketsAgree == b.socketsAgree &&
-           a.name == b.name;
+    return a.element == b.element && a.bigSocket == b.bigSocket && a.sockets == b.sockets && a.socketCount == b.socketCount &&
+           a.filled == b.filled && a.skill == b.skill && a.socketsAgree == b.socketsAgree && a.name == b.name;
 }
 
 bool SameState(const SkillsState& a, const SkillsState& b) {
@@ -148,7 +142,7 @@ struct CachedItem {
 
 // What the full block read saw of one live block (matched to the skills when the state is composed).
 struct RawBlock {
-    uint64_t element = 0, header = 0, headerRow = 0, big = 0;
+    uint64_t element = 0, big = 0;
     std::array<uint64_t, kMaxSupportSockets> sockets{};
     std::array<bool, kMaxSupportSockets> filled{};
     int shown = 0;
@@ -156,6 +150,7 @@ struct RawBlock {
     bool idsOk = false;           // ... and every shown socket names this block, in order, without gaps
     uint32_t row = 0, slot = 0;
     std::string name;
+    bool operator==(const RawBlock&) const = default;
 };
 
 enum class Fail : uint8_t { None, NoPlayerData, NoGems, ReadFailed };
@@ -169,14 +164,29 @@ SkillsProblem ProblemOf(Fail f) {
     }
 }
 
+bool IsGemPath(const std::string& path) { return StartsWith(path, "Metadata/Items/Gem"); }
+
+// Everything a SkillsState is composed of; the skills and the blocks by their generation.
+struct ComposeKey {
+    uint64_t skillsGen = 0, blocksGen = 0;   // 0 = nothing composed yet
+    uint64_t panel = 0, view = 0;
+    bool skillsKnown = false, panelBuilt = false, panelOpen = false;
+    SkillsProblem problem = SkillsProblem::None;
+    TooltipSource tooltipSource;
+    bool operator==(const ComposeKey&) const = default;
+};
+
 } // namespace
 
 struct SkillsWork {
     bool haveArea = false;
+    uint64_t root = 0;                                      // the GameUI the panel was found in
     bool rootOk = false;
-    // ---- character data ----
+    // Character data.
     std::vector<InvRef> rows;                               // every player inventory by its row (per area)
     std::vector<uint32_t> extraRows;                        // rows named by blocks (not gem / equipment rows)
+    std::vector<uint32_t> confirmedRows;                    // of extraRows: a block's skill was found there (kept
+                                                            // until Reset)
     std::unordered_map<uint64_t, TypeIdx> types;            // component lookup -> indexes
     std::unordered_map<uint64_t, CachedItem> items;         // entity -> ItemRead answer
     std::unordered_map<uint64_t, int> strikes;              // granted path: consecutive failures per item / inventory
@@ -185,16 +195,18 @@ struct SkillsWork {
     int skillsFailures = 0;                                 // consecutive failed character reads
     bool skillsKnown = false;
     SkillsProblem skillsProblem = SkillsProblem::NotInGame;
-    std::vector<CharSkill> skills;
-    // ---- the panel ----
+    std::vector<CharSkill> skills;                          // written by SetSkills only
+    uint64_t skillsGen = 1;                                 // moves when `skills` changes
+    // The panel.
     uint64_t panel = 0, view = 0, list = 0;
     bool panelBuilt = false, panelOpen = false;
     std::vector<uint64_t> listKids;
-    std::vector<RawBlock> blocks;
-    // ---- the game's tooltip ----
+    std::vector<RawBlock> blocks;                           // written by SetBlocks only
+    uint64_t blocksGen = 1;                                 // moves when `blocks` changes
     TooltipSource tooltipSource;
     bool sourceDue = true;
     int64_t lastSourceMs = 0;
+    ComposeKey composed;                                    // the parts of the last publication
 };
 
 struct SkillsReaderImpl {
@@ -203,7 +215,24 @@ struct SkillsReaderImpl {
         return *r.m_work;
     }
 
-    // ================================ character data ================================
+    static void SetSkills(SkillsWork& w, std::vector<CharSkill>&& skills) {
+        if (SameSkills(w.skills, skills)) return;
+        w.skills = std::move(skills);
+        ++w.skillsGen;
+    }
+    static void SetBlocks(SkillsWork& w, std::vector<RawBlock>&& blocks) {
+        if (w.blocks == blocks) return;
+        w.blocks = std::move(blocks);
+        ++w.blocksGen;
+    }
+
+    // A new area, or out of the game: everything goes but the rows a block's skill was found in.
+    static void StartAgain(SkillsWork& w) {
+        auto rows = std::move(w.confirmedRows);
+        w = SkillsWork{};
+        w.extraRows = rows;
+        w.confirmedRows = std::move(rows);
+    }
 
     static bool BuildRowsOnce(SkillsReader& r, uint64_t root, std::vector<InvRef>& rows) {
         IGame& g = r.m_game;
@@ -320,27 +349,32 @@ struct SkillsReaderImpl {
     }
 
     // A gem item: ItemRead (cached per entity while its EntityDetails stay, once two answers agree), a
-    // "Metadata/Items/Gem" path (else NoGems).
+    // "Metadata/Items/Gem" path (else NoGems). An item caught while the game still builds it does not read
+    // (ReadFailed, retried) or has no name yet (taken as it is, asked again at the next read): neither is kept.
     static Fail GemOf(SkillsReader& r, uint64_t entity, uint64_t details, CharGem& out) {
         SkillsWork& w = Work(r);
-        auto it = w.items.find(entity);
-        if (it == w.items.end() || it->second.details != details) {
-            const ItemInfo a = r.m_game.ItemRead(entity), b = r.m_game.ItemRead(entity);
-            if (a.valid != b.valid || a.path != b.path || a.baseName != b.baseName) return Fail::ReadFailed;
-            if (w.items.size() >= kMaxCachedItems) w.items.clear();
-            CachedItem ci;
-            ci.details = details;
-            ci.info = a;
-            it = w.items.insert_or_assign(entity, std::move(ci)).first;
+        const auto hit = w.items.find(entity);
+        const bool cached = hit != w.items.end() && hit->second.details == details;
+        ItemInfo asked;
+        if (!cached) {
+            asked = r.m_game.ItemRead(entity);
+            const ItemInfo again = r.m_game.ItemRead(entity);
+            if (!asked.valid || !again.valid || asked.path != again.path || asked.baseName != again.baseName) return Fail::ReadFailed;
         }
-        const ItemInfo& info = it->second.info;
-        if (!info.valid || !StartsWith(info.path, "Metadata/Items/Gem")) return Fail::NoGems;
-        out = CharGem{};
-        out.present = true;
-        out.entity = entity;
-        out.gemId = info.path;
-        out.name = CapUtf8(info.baseName, kMaxNameBytes);
-        return Fail::None;
+        const ItemInfo& info = cached ? hit->second.info : asked;
+        const bool gem = IsGemPath(info.path);
+        if (gem) {
+            out = CharGem{};
+            out.present = true;
+            out.entity = entity;
+            out.gemId = info.path;
+            out.name = CapUtf8(info.baseName, kMaxNameBytes);
+        }
+        if (!cached && !(gem && asked.baseName.empty())) {
+            if (w.items.size() >= kMaxCachedItems) w.items.clear();
+            w.items.insert_or_assign(entity, CachedItem{details, std::move(asked)});
+        }
+        return gem ? Fail::None : Fail::NoGems;
     }
 
     static Fail SkillOf(SkillsReader& r, uint64_t entity, const Comps& c, uint32_t row, int x, bool granted, CharSkill& s) {
@@ -351,9 +385,6 @@ struct SkillsReaderImpl {
         s.slotX = x;
         s.itemGranted = granted;
         if (const Fail f = GemOf(r, entity, c.details, s.gem); f != Fail::None) return f;
-        uint32_t level = 0;
-        if (c.skillGem && !g.Get(c.skillGem + o.skillGemLevel, level)) return Fail::ReadFailed;
-        if (level >= 1 && level <= kMaxGemLevel) s.gem.level = static_cast<int>(level);   // else 0: unknown (cosmetic)
         if (c.sockets == 0) return Fail::None;
         if (g.Ptr(c.sockets + o.socketsOwner) != entity) return Fail::ReadFailed;
         uint64_t ents[kMaxSockets] = {};
@@ -440,11 +471,10 @@ struct SkillsReaderImpl {
         std::vector<CharSkill> granted;
         std::vector<std::pair<uint64_t, int32_t>> counters;
         std::vector<InvCellItem> items;
-        // The item-granted path is optional (an offset of it moving must cost only those
-        // skills), but a torn read must not drop a skill either: a failure there fails the whole read
-        // until the same item (or inventory) failed kGrantedStrikes reads in a row. The walk goes on
-        // after such a failure so that every failing item counts in the same read; the counts of this
-        // read replace the last ones however it ends.
+        // The item-granted path is optional (an offset of it moving must cost only those skills), but a torn
+        // read must not drop a skill either: a failure there fails the whole read until the same item (or
+        // inventory) failed kGrantedStrikes reads in a row. The walk goes on after such a failure so that
+        // every failing item counts in the same read; this read's counts replace the last ones however it ends.
         bool grantedTorn = false;
         std::unordered_map<uint64_t, int> strikes;
         struct Commit {
@@ -516,7 +546,7 @@ struct SkillsReaderImpl {
         if (f != Fail::None) {
             ++w.skillsFailures;
             w.skillsKnown = false;
-            w.skills.clear();
+            SetSkills(w, {});
             w.counters.clear();
             w.skillsProblem = ProblemOf(f);
             return;
@@ -524,7 +554,7 @@ struct SkillsReaderImpl {
         w.skillsFailures = 0;
         w.skillsKnown = true;
         w.skillsProblem = SkillsProblem::None;
-        if (!SameSkills(w.skills, skills)) w.skills = std::move(skills);
+        SetSkills(w, std::move(skills));
     }
 
     static bool CountersMoved(SkillsReader& r) {
@@ -544,17 +574,14 @@ struct SkillsReaderImpl {
         return CountersMoved(r);
     }
 
-    // ================================ the panel ================================
-
     struct PanelShape {
         uint64_t view = 0, list = 0;
         bool built = false;
     };
 
-    // The panel: children named close_button / label_title / client_area; client_area/[0]/[1] is the
-    // scroll view with 3 children; its [1]/[0] the list. A built list must show a live block (7
-    // children, its [1] holding a child named "collapsed"); `requireBuilt` (the structural search,
-    // where 15 panels share the triple) also refuses an unbuilt one and one without a live block.
+    // The panel's shape (the header). A built list's live blocks must show one whose [1] holds a child named
+    // "collapsed"; `requireBuilt` (the structural search, where 15 panels share the close / title / client
+    // area triple) also refuses an unbuilt list and one without a live block.
     static bool ValidatePanel(SkillsReader& r, uint64_t p, bool requireBuilt, PanelShape& out) {
         IGame& g = r.m_game;
         out = PanelShape{};
@@ -601,7 +628,7 @@ struct SkillsReaderImpl {
         w.panel = w.view = w.list = 0;
         w.panelBuilt = w.panelOpen = false;
         w.listKids.clear();
-        w.blocks.clear();
+        SetBlocks(w, {});
         r.m_wasOpen = false;
     }
 
@@ -641,7 +668,6 @@ struct SkillsReaderImpl {
             if (bk.size() != static_cast<size_t>(kBlockChildren)) continue;
             RawBlock b;
             b.element = kids[i];
-            b.header = bk[0];
             b.big = bk[1];
             uint32_t id[2] = {};
             b.idRead = ReadU32s(g, b.big, {o.bigSocketRow, o.bigSocketSlot}, id);
@@ -669,8 +695,7 @@ struct SkillsReaderImpl {
                     sid[1] != b.slot || sid[2] != static_cast<uint32_t>(s))
                     b.idsOk = false;
             }
-            const std::vector<uint64_t> hk = g.UiChildren(b.header);
-            if (!hk.empty()) b.headerRow = hk[0];
+            const std::vector<uint64_t> hk = g.UiChildren(bk[0]);   // the header: its child [5] is the name text
             if (hk.size() > 5) b.name = CapUtf8(g.UiText(hk[5]), kMaxNameBytes);
             if (b.idRead && b.row < kMaxDatRow && std::find(walked.begin(), walked.end(), b.row) == walked.end() &&
                 w.extraRows.size() < kMaxExtraRows) {
@@ -680,7 +705,7 @@ struct SkillsReaderImpl {
             }
             blocks.push_back(std::move(b));
         }
-        w.blocks = std::move(blocks);
+        SetBlocks(w, std::move(blocks));
         w.listKids = kids;
         r.m_lastBlocksMs = now;
     }
@@ -731,7 +756,7 @@ struct SkillsReaderImpl {
             w.panelBuilt = shape.built;
         }
         if (!w.panelOpen) {
-            w.blocks.clear();
+            SetBlocks(w, {});
             w.listKids.clear();
             return;
         }
@@ -739,13 +764,9 @@ struct SkillsReaderImpl {
         if (opened || now - r.m_lastBlocksMs >= kBlocksMs || IdentityMoved(r, kids)) FullBlocks(r, kids, now);
     }
 
-    // ================================ the state ================================
-
     static SkillBlockUi Match(const RawBlock& b, const std::vector<CharSkill>& skills) {
         SkillBlockUi u;
         u.element = b.element;
-        u.header = b.header;
-        u.headerRow = b.headerRow;
         u.bigSocket = b.big;
         u.sockets = b.sockets;
         u.socketCount = b.shown;
@@ -775,22 +796,60 @@ struct SkillsReaderImpl {
         return u;
     }
 
-    static SkillsState Compose(SkillsReader& r) {
-        SkillsWork& w = Work(r);
+    static ComposeKey KeyOf(const SkillsWork& w) {
+        ComposeKey k;
+        k.skillsGen = w.skillsGen;
+        k.blocksGen = w.blocksGen;
+        k.panel = w.panel;
+        k.view = w.view;
+        k.skillsKnown = w.skillsKnown;
+        k.panelBuilt = w.panelBuilt;
+        k.panelOpen = w.panelOpen;
+        if (!w.rootOk) k.problem = SkillsProblem::NoPlayerData;
+        else if (!w.skillsKnown) k.problem = w.skillsProblem;
+        else k.problem = w.panel != 0 ? SkillsProblem::None : SkillsProblem::NoPanel;
+        k.tooltipSource = w.tooltipSource;
+        return k;
+    }
+
+    // A row a block named is worth keeping beyond the area once the skill of that block was found in it, at the
+    // very column the block names: a torn read of a big socket names no such place.
+    static void ConfirmRow(SkillsWork& w, const RawBlock& b, int skill) {
+        if (skill < 0 || !b.idRead) return;
+        const CharSkill& s = w.skills[static_cast<size_t>(skill)];
+        if (s.datRow != static_cast<int>(b.row) || s.slotX != static_cast<int>(b.slot)) return;
+        const auto has = [&](const std::vector<uint32_t>& rows) { return std::find(rows.begin(), rows.end(), b.row) != rows.end(); };
+        if (has(w.extraRows) && !has(w.confirmedRows)) w.confirmedRows.push_back(b.row);
+    }
+
+    static SkillsState Compose(SkillsWork& w, const ComposeKey& k) {
         SkillsState s;
-        s.skillsKnown = w.skillsKnown;
+        s.skillsKnown = k.skillsKnown;
         s.skills = w.skills;
-        s.panelFound = w.panel != 0;
-        s.panelBuilt = w.panelBuilt;
-        s.panelOpen = w.panelOpen;
-        s.panel = w.panel;
-        s.scrollView = w.view;
-        s.tooltipSource = w.tooltipSource;
-        if (w.panelOpen)
-            for (const RawBlock& b : w.blocks) s.blocks.push_back(Match(b, w.skills));
-        if (!w.rootOk) s.problem = SkillsProblem::NoPlayerData;
-        else if (!w.skillsKnown) s.problem = w.skillsProblem;
-        else s.problem = w.panel != 0 ? SkillsProblem::None : SkillsProblem::NoPanel;
+        s.panelFound = k.panel != 0;
+        s.panelBuilt = k.panelBuilt;
+        s.panelOpen = k.panelOpen;
+        s.panel = k.panel;
+        s.scrollView = k.view;
+        s.tooltipSource = k.tooltipSource;
+        s.problem = k.problem;
+        if (k.panelOpen) {
+            s.blocks.reserve(w.blocks.size());
+            for (const RawBlock& b : w.blocks) {
+                s.blocks.push_back(Match(b, w.skills));
+                ConfirmRow(w, b, s.blocks.back().skill);
+            }
+        }
+        return s;
+    }
+
+    // The state of this tick: the last one when none of its parts moved, else composed and compared.
+    static std::shared_ptr<const SkillsState> PublishWork(SkillsReader& r) {
+        SkillsWork& w = Work(r);
+        const ComposeKey key = KeyOf(w);
+        if (key == w.composed) return r.m_state;
+        std::shared_ptr<const SkillsState> s = Publish(r, Compose(w, key));
+        w.composed = key;
         return s;
     }
 
@@ -832,13 +891,12 @@ std::shared_ptr<const SkillsState> SkillsReader::Tick(const WatchTick& t) {
     try {
         SkillsWork& w = SkillsReaderImpl::Work(*this);
         if (!t.status.inGame) {
-            if (w.haveArea || w.panel != 0) *m_work = SkillsWork{};
+            if (w.haveArea) SkillsReaderImpl::StartAgain(w);
             m_wasOpen = false;
             return SkillsReaderImpl::Publish(*this, SkillsState{});
         }
         if (!w.haveArea || t.status.areaSerial != m_areaSerial) {
-            // Everything read from the character or the panel is per area; the panel is checked again.
-            *m_work = SkillsWork{};
+            SkillsReaderImpl::StartAgain(w);
             w.haveArea = true;
             m_areaSerial = t.status.areaSerial;
             m_wasOpen = false;
@@ -846,6 +904,14 @@ std::shared_ptr<const SkillsState> SkillsReader::Tick(const WatchTick& t) {
         }
         const uint64_t root = m_game.GameUiRoot();
         w.rootOk = PlausibleObject(root);
+        if (root != w.root) {
+            // Another GameUI (a switch between mouse and controller builds a new one): the old panel is gone,
+            // although its memory may still read. The rows and items hang off the character's data: kept.
+            SkillsReaderImpl::DropPanel(*this);
+            w.root = root;
+            w.sourceDue = true;
+            m_retry.Kick();
+        }
         if (w.sourceDue || t.nowMs - w.lastSourceMs >= kTooltipSourceMs || t.nowMs < w.lastSourceMs) {
             w.tooltipSource = FindTooltipSource(m_game, m_off, root);
             w.lastSourceMs = t.nowMs;
@@ -854,12 +920,12 @@ std::shared_ptr<const SkillsState> SkillsReader::Tick(const WatchTick& t) {
         if (!w.rootOk) {
             SkillsReaderImpl::DropPanel(*this);
             w.skillsKnown = false;
-            w.skills.clear();
-            return SkillsReaderImpl::Publish(*this, SkillsReaderImpl::Compose(*this));
+            SkillsReaderImpl::SetSkills(w, {});
+            return SkillsReaderImpl::PublishWork(*this);
         }
         SkillsReaderImpl::UpdatePanel(*this, root, t.nowMs);
         if (SkillsReaderImpl::SkillsDue(*this, t.nowMs)) SkillsReaderImpl::ReadSkills(*this, root, t.nowMs);
-        return SkillsReaderImpl::Publish(*this, SkillsReaderImpl::Compose(*this));
+        return SkillsReaderImpl::PublishWork(*this);
     } catch (...) {
         return m_state;   // out of memory: keep the last state
     }
@@ -873,12 +939,11 @@ SkillsFrame ReadSkillsFrame(IGame& game, const SkillsState& state) {
         f.tooltip = tooltip;
         std::vector<uint64_t> addrs;
         constexpr size_t kSockets = static_cast<size_t>(kMaxSupportSockets);
-        addrs.reserve(2 + state.blocks.size() * (3 + kSockets));
+        addrs.reserve(2 + state.blocks.size() * (2 + kSockets));
         addrs.push_back(state.panel);
         addrs.push_back(state.scrollView);
         for (const SkillBlockUi& b : state.blocks) {
             addrs.push_back(b.element);
-            addrs.push_back(b.headerRow);
             addrs.push_back(b.bigSocket);
             for (const uint64_t s : b.sockets)
                 if (s != 0) addrs.push_back(s);
@@ -903,7 +968,6 @@ SkillsFrame ReadSkillsFrame(IGame& game, const SkillsState& state) {
             const SkillBlockUi& b = state.blocks[i];
             SkillsFrame::Block& fb = f.blocks[i];
             fb.block = take(at++);
-            fb.header = take(at++);
             fb.bigSocket = take(at++);
             for (size_t k = 0; k < kSockets; ++k)
                 if (b.sockets[k] != 0) fb.sockets[k] = take(at++);

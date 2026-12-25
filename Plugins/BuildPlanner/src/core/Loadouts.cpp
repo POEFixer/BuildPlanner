@@ -1,6 +1,5 @@
-// BuildPlanner - the stages of a build
 // Loadouts.cpp - see Loadouts.h. The links follow Path of Building's buildMode:SyncLoadouts
-// (src/Modules/Build.lua); ParseLevelRange and SpecForLevel are POE1Fixer PassiveTreePlanner's.
+// (src/Modules/Build.lua).
 #include "Loadouts.h"
 
 #include <algorithm>
@@ -91,7 +90,7 @@ bool Listed(const std::vector<uint16_t>* sorted, uint16_t id) {
     return sorted && std::binary_search(sorted->begin(), sorted->end(), id);
 }
 
-// ---- level ranges (POE1 PassiveTreePlanner) --------------------------------------------------------
+// Level ranges
 
 char Lower(char c) { return (c >= 'A' && c <= 'Z') ? static_cast<char>(c - 'A' + 'a') : c; }
 bool IsAlpha(char c) {
@@ -214,12 +213,12 @@ std::vector<Stage> BuildStages(const BuildData& build, const std::vector<uint16_
                     ++s.points;
                     continue;
                 }
-                // Points as the player spends them: an ascendancy node is an ascendancy
-                // point, a start, a free node, a choice option or an id the data does not know none.
+                // A start, a free node, a choice option or an id the data does not know costs no point.
                 const Node* node = tree->Find(id);
                 if (!node || !node->CostsPoint()) continue;
                 ++(node->IsAscendancy() ? s.ascPoints : s.points);
             }
+            if (tree) s.pickedOptions = PickedOptionNodes(*tree, spec);
             s.skillSet = skills.For(spec);
             s.itemSet = items.For(spec);
             stages.push_back(std::move(s));
@@ -235,10 +234,12 @@ std::vector<uint16_t> NeverListedIds(const PassiveTree& tree, const BuildData& b
     try {
         if (tree.Empty()) return ids;   // no data: an id cannot be judged unknown
         ids = tree.StartNodeIds();
+        for (const QuestPassive& q : tree.game.quest) ids.push_back(q.id);
+        ids.insert(ids.end(), tree.removedIds.begin(), tree.removedIds.end());
         for (const BuildSpec& spec : build.specs) {
-            // Only a tree made for an OLDER version than the data names passives that are gone for good.
-            // With the same or a newer version (or none) an id the data lacks is a passive the game may
-            // well have (the data is behind): the character can list it, so the stage waits for it.
+            // Only a tree made for an OLDER version than the data names passives that are gone for good;
+            // within one version the data says which are (removedIds, above). Any other id the data lacks
+            // may be newer than the data (Loadouts.h).
             if (spec.treeVersion.empty() || tree.treeVersion.empty() || CompareTreeVersions(spec.treeVersion, tree.treeVersion) >= 0)
                 continue;
             for (const uint16_t id : spec.nodes)
@@ -309,9 +310,11 @@ StageChoice ChooseStage(const StoredBuild& build, const std::vector<Stage>& stag
             }
         }
         if (ctx.allocated) {
+            const auto open = [&](uint16_t id) { return !Listed(ctx.neverListed, id) && !Listed(ctx.allocated, id); };
             for (int i = 0; i < n; ++i) {
-                for (const uint16_t id : build.specs[static_cast<size_t>(i)].nodes)
-                    if (!Listed(ctx.neverListed, id) && !Listed(ctx.allocated, id)) return StageChoice{i, StageHow::FirstUnfinished};
+                const std::vector<uint16_t>&nodes = build.specs[static_cast<size_t>(i)].nodes, &picked = stages[static_cast<size_t>(i)].pickedOptions;
+                if (std::any_of(nodes.begin(), nodes.end(), open) || std::any_of(picked.begin(), picked.end(), open))
+                    return StageChoice{i, StageHow::FirstUnfinished};
             }
             return StageChoice{n - 1, StageHow::FirstUnfinished};   // every tree is finished: the last
         }
@@ -320,6 +323,22 @@ StageChoice ChooseStage(const StoredBuild& build, const std::vector<Stage>& stag
     } catch (...) {
         return StageChoice{};
     }
+}
+
+StageChoice StageMemory::Follow(const StoredBuild& build, const std::vector<Stage>& stages, bool followLevel, const StageChoice& now) {
+    if (now.how == StageHow::ByLevel || now.how == StageHow::FirstUnfinished) {
+        try {
+            m_build = build.id;
+            m_followLevel = followLevel;
+            m_choice = now;
+        } catch (...) {
+            m_build.clear();
+        }
+        return now;
+    }
+    if (now.how == StageHow::None || StageKnown(now, stages.size())) return now;
+    const bool mine = !m_build.empty() && m_build == build.id && m_followLevel == followLevel;
+    return mine && m_choice.stage >= 0 && static_cast<size_t>(m_choice.stage) < stages.size() ? m_choice : now;
 }
 
 ActiveSets ResolveSets(const StoredBuild& build, const std::vector<Stage>& stages, int stage) {

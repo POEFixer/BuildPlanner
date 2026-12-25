@@ -1,14 +1,14 @@
-// BuildPlanner - the state owner
+// App.cpp - see App.h.
 // BP_TESTS_EXCLUDE: includes the plugin SDK; not built into tests/.
-// App.cpp - see App.h. Files, the two threads, the job queue, the published GameView, Pump() and the
-// derived views built from the core modules.
 //
 // Who touches what:
 //   render thread   every member of App.
 //   job thread      only the closure it was handed (copies and shared_ptr<const> snapshots) and
-//                   Shared::cancel; its JobResult goes into Shared::results under the mutex and is
-//                   applied in Pump().
-//   watcher thread  its own readers, the IGame, Shared (under the mutex) and m_wantsOverlay.
+//                   Shared::cancel; its JobResult goes into Shared::results under the mutex and is applied
+//                   in Pump(). Between jobs the SaveJob it was handed (copies again); one at a time, and
+//                   the render thread never writes those files while it has one (EndSave).
+//   watcher thread  its own readers, the IGame, m_offsets (constant after Start), Shared (under the
+//                   mutex) and m_wantsOverlay.
 // Stop() joins both before anything they use is destroyed.
 #include "App.h"
 
@@ -20,6 +20,7 @@
 #include <cmath>
 #include <condition_variable>
 #include <mutex>
+#include <optional>
 #include <thread>
 
 #include <nlohmann/json.hpp>
@@ -41,7 +42,7 @@ using PluginSDK::I18n::Tr;
 using PluginSDK::I18n::TrF;
 
 constexpr size_t kMaxProblems = 50;
-// Watcher periods (CLAUDE.md "Threads").
+// Watcher periods: a panel with hints open / otherwise in game / out of game.
 constexpr int64_t kPeriodPanelMs = 16, kPeriodGameMs = 100, kPeriodIdleMs = 1000;
 constexpr int64_t kCharPeriodMs = 500, kCharPeriodTreeMs = 100, kPlayerPeriodMs = 1000;
 // "Keep it updated": the .build file is rewritten once the stage in effect stood still this long.
@@ -58,11 +59,10 @@ int64_t UnixSeconds() {
     return std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count();
 }
 
-// The game's passives the tree data lacks (GamePassives.h), loaded next to whichever tree is used,
-// bundled or downloaded (job thread, before the tree is published), and attached with
-// PassiveTree::AttachGame. A file that does not load leaves the list empty and adds to `warning`: the
-// character reader then counts quest-reward passives as unknown ids and skips (and counts) their
-// picks as entries of an unknown node; a Pathfinder's alternate attribute pick is refused.
+// What the game's own tables add to the tree data (GamePassives.h), loaded next to whichever tree is used,
+// bundled or downloaded (job thread, before the tree is published). A file that does not load leaves the list
+// empty and adds to `warning`: the character reader then counts quest-reward passives as unknown ids and skips
+// (and counts) their picks as entries of an unknown node; a Pathfinder's alternate attribute pick is refused.
 void AttachGamePassives(PassiveTree& tree, const std::filesystem::path& dataDir, std::string& warning) {
     std::string err;
     GamePassives list;
@@ -208,6 +208,7 @@ struct App::JobResult {
     std::shared_ptr<const PassiveTree> tree;
     std::shared_ptr<const GemData> gems;
     std::string treeFrom, treeVersion;
+    std::string bundledCommit;                   // UpdateTree: the bundled data the download was checked against
     int64_t treeFileTime = 0;
     std::string gemError;
     bool bundledAgain = false;                   // LoadData after "Use bundled data"
@@ -220,6 +221,36 @@ struct App::JobResult {
     BuildFileResult file;
     std::string fileName, fileKey;
     bool automatic = false;                      // written by "Keep it updated", not by the button
+};
+
+// One save of the plugin's files away from the render thread: serialising a long build list and flushing it
+// to the disk takes from ten to over a hundred milliseconds.
+struct App::SaveJob {
+    std::filesystem::path settingsFile, storeFile;
+    std::optional<Settings> settings;            // set = settings.json is to be written
+    std::optional<BuildStore> store;             // set = builds.json is to be written
+    // In and out: the file of the last load is still to be moved aside (Settings.h, BuildStore.h).
+    bool settingsUnusable = false;
+    StoreFileVerdict storeVerdict = StoreFileVerdict::Accepted;
+    // The outcome of each file that was asked for.
+    bool wroteSettings = false, wroteStore = false;
+    std::string settingsError, storeError;       // English
+
+    void Run() noexcept {
+        try {
+            if (settings) wroteSettings = SaveSettings(settingsFile, *settings, &settingsError, &settingsUnusable);
+        } catch (...) {
+            wroteSettings = false;
+        }
+        if (!store) return;
+        try {
+            wroteStore = SaveBuildStore(storeFile, *store, &storeError);
+        } catch (...) {
+            wroteStore = false;
+        }
+        storeVerdict = store->PendingFileVerdict();
+        store->builds.clear();                   // the copy's memory goes here, not on the render thread
+    }
 };
 
 // What the threads share. `mu` guards everything that is not atomic.
@@ -235,13 +266,19 @@ struct App::Shared {
     // job thread -> render
     std::vector<JobResult> results;
 
+    // One at a time: render -> job thread in `save`; `saving` while it is written; the same object comes
+    // back in `saved`.
+    std::unique_ptr<SaveJob> save, saved;
+    bool saving = false;
+    std::condition_variable saveCv;              // `saving` ended
+
     // render -> watcher
     std::shared_ptr<const PassiveTree> tree;
     uint64_t treeRev = 0;
     bool kick = false;
     std::atomic<bool> hasBuild{false};
     std::atomic<bool> windowShown{false};
-    std::atomic<bool> gemcutOn{true};            // Settings::showGemcut: the Gemcutting window counts as our panel
+    std::atomic<uint8_t> panelHints{0};          // PanelHints::Bits(): the panels that count as open
     // watcher -> render
     std::shared_ptr<const GameView> view;
 
@@ -258,9 +295,7 @@ App::App() : m_view(EmptyView()) {
 
 App::~App() { Stop(); }
 
-// ---------------------------------------------------------------------------------------------
-// Lifecycle
-// ---------------------------------------------------------------------------------------------
+// ---- Lifecycle ----
 
 void App::Start(const PluginSDK::Context* ctx, const std::filesystem::path& pluginDir, bool hostCompatible) {
     if (m_started) return;
@@ -272,6 +307,7 @@ void App::Start(const PluginSDK::Context* ctx, const std::filesystem::path& plug
     m_problems.clear();
     for (JobNote& n : m_notes) n = JobNote{};
     m_lastImportedId.clear();
+    DropWaitingImport();
     m_buildFileKey.clear();
     m_buildFileWanted.clear();
     m_buildFileSeen = 0;
@@ -282,22 +318,26 @@ void App::Start(const PluginSDK::Context* ctx, const std::filesystem::path& plug
     m_offsets = LoadOffsets(m_dataDir, m_configDir);
     for (const std::string& w : m_offsets.warnings) LogProblem(w);
     std::vector<std::string> warnings;
-    m_settings = LoadSettings(m_configDir / L"settings.json", &warnings);
+    m_settings = LoadSettings(m_configDir / L"settings.json", &warnings, &m_settingsUnusable);
     LoadBuildStore(m_configDir / L"builds.json", m_store, &warnings);
     for (const std::string& w : warnings) LogProblem(w);
-    if (!m_settings.selectedBuild.empty() && !m_store.Find(m_settings.selectedBuild)) m_settings.selectedBuild.clear();
+    // A build that is gone is no longer followed. One whose builds.json could not be used (held by another
+    // program, say) may be back at the next start: its id stays in the settings, nothing is followed now.
+    if (m_store.PendingFileVerdict() == StoreFileVerdict::Accepted && !m_store.Find(m_settings.selectedBuild)) m_settings.selectedBuild.clear();
     m_settingsFile = WriteBehind{};
     m_storeFile = WriteBehind{};
+    if (m_store.IdsRepaired()) m_storeFile.Changed(NowMs());   // the new ids are random: kept only once saved
+    m_stageMemory = StageMemory{};
     m_skillsWindow = SkillsWindowState{};
-    m_hotkeyWasDown = false;
+    m_hotkey = HotkeyEdge{};
     ++m_storeRev;
 
-    // Demo mode (a capture instead of the live game) or the host.
     m_game.reset();
     LoadDemo();
     if (!m_game) m_game = std::make_unique<HostGame>(ctx, m_hostCompatible && !m_demo);
     m_shared = std::make_unique<Shared>();
     m_shared->view = m_view = EmptyView();
+    m_shared->panelHints.store(PanelHints::Of(m_settings).Bits());
     m_job = JobKind::None;
     m_started = true;
 
@@ -325,19 +365,29 @@ void App::Stop() {
             }
             m_shared->jobCv.notify_all();
             m_shared->watchCv.notify_all();
-            // A download in flight ends within ~50 ms of the cancel flag (Http.h); the watcher's
-            // tick is bounded by its reads. Both are joined: no thread may outlive the DLL. The job
-            // thread first (it may hold the tree data the watcher's readers point into only through
-            // shared_ptr, so the order between the two does not matter for memory, only for speed).
+            // A download in flight ends within ~50 ms of the cancel flag (Http.h); the watcher's tick is
+            // bounded by its reads. Neither thread may outlive the DLL.
             if (m_shared->jobThread.joinable()) m_shared->jobThread.join();
             if (m_shared->watcherThread.joinable()) m_shared->watcherThread.join();
         }
+    } catch (...) {
+    }
+    try {
+        // A job that ended since the last Pump(), or during the join: the .build file or config/tree.json it
+        // wrote is there, so the settings must name it; a finished import is kept. In a try of its own, so that
+        // nothing in it can skip the save below.
+        DrainResults();
+    } catch (...) {
+    }
+    try {
         FlushSaves(true);
     } catch (...) {
     }
+    m_savePosted = false;
     m_shared.reset();   // after the joins: the threads used it
-    m_game.reset();     // after the watcher: its readers hold references to it
+    m_game.reset();     // after the watcher: its readers refer to it
     m_job = JobKind::None;
+    DropWaitingImport();
     m_wantsOverlay.store(false);
     m_active = ActiveView{};
     m_started = false;
@@ -349,30 +399,108 @@ void App::SaveNow() {
     if (m_started) FlushSaves(true);
 }
 
-// A save that fails stays due (WriteBehind: again every kSaveRetryMs, and at Stop): a locked file or a
-// full disk must not drop the build the user just imported. The page shows the error
-// (SettingsSaveError / StoreSaveError); the log gets it once per distinct cause, not every retry.
+// Saves what is due. From Pump() (`force` false) the job thread writes it, from copies, once no job runs: a
+// download may hold that thread for long, and the files simply stay due until it is over. Forced (SaveNow,
+// Stop), or without a job thread, the files are written here, after a save under way has ended.
+// A save that fails stays due (WriteBehind) and the page shows its error; the log gets it once per distinct
+// cause, not on every retry (NoteSave).
 void App::FlushSaves(bool force) {
+    if (force) EndSave();
+    else ApplySave();
     const int64_t now = NowMs();
-    const auto flush = [&](WriteBehind& file, const char* name, const auto& save) {
-        if (!file.Due(now, force)) return;
+    const bool settings = m_settingsFile.Due(now, force), store = m_storeFile.Due(now, force);
+    if (!settings && !store) return;
+    if (!force && m_shared && m_shared->jobThread.joinable()) {
+        if (m_job == JobKind::None && !m_savePosted) PostSave(settings, store);
+        return;
+    }
+    if (settings) {
         std::string error;
-        if (save(&error)) {
-            if (!file.Error().empty()) LogInfo(std::string(name) + " is saved again");
-            file.Saved();
-            return;
-        }
-        const std::string before = file.Error();
-        file.Failed(now, std::move(error));
-        if (file.Error() != before) LogProblem(std::string(name) + " was not saved: " + file.Error());
-    };
-    flush(m_settingsFile, "settings.json", [this](std::string* e) { return SaveSettings(m_configDir / L"settings.json", m_settings, e); });
-    flush(m_storeFile, "builds.json", [this](std::string* e) { return SaveBuildStore(m_configDir / L"builds.json", m_store, e); });
+        const bool saved = SaveSettings(m_configDir / L"settings.json", m_settings, &error, &m_settingsUnusable);
+        NoteSave(m_settingsFile, "settings.json", saved, std::move(error));
+    }
+    if (store) {
+        std::string error;
+        const bool saved = SaveBuildStore(m_configDir / L"builds.json", m_store, &error);
+        NoteSave(m_storeFile, "builds.json", saved, std::move(error));
+    }
 }
 
-// ---------------------------------------------------------------------------------------------
-// Demo mode (CLAUDE.md "Demo mode")
-// ---------------------------------------------------------------------------------------------
+void App::PostSave(bool settings, bool store) {
+    std::unique_ptr<SaveJob> job;
+    try {
+        job = std::make_unique<SaveJob>();
+        job->settingsFile = m_configDir / L"settings.json";
+        job->storeFile = m_configDir / L"builds.json";
+        job->settingsUnusable = m_settingsUnusable;
+        if (settings) job->settings = m_settings;
+        if (store) job->store = m_store;
+    } catch (...) {   // no memory for the copies: tried again like any failed save, not on every frame
+        if (settings) NoteSave(m_settingsFile, "settings.json", false, "out of memory");
+        if (store) NoteSave(m_storeFile, "builds.json", false, "out of memory");
+        return;
+    }
+    if (settings) m_settingsFile.Started();
+    if (store) m_storeFile.Started();
+    m_savePosted = true;
+    {
+        std::lock_guard<std::mutex> lock(m_shared->mu);
+        m_shared->save = std::move(job);
+    }
+    m_shared->jobCv.notify_all();
+}
+
+void App::ApplySave() {
+    if (!m_savePosted) return;
+    std::unique_ptr<SaveJob> done;
+    {
+        std::lock_guard<std::mutex> lock(m_shared->mu);
+        done = std::move(m_shared->saved);
+    }
+    if (!done) return;
+    m_savePosted = false;
+    if (done->store) {
+        m_store.AdoptFileVerdict(done->storeVerdict);
+        NoteSave(m_storeFile, "builds.json", done->wroteStore, std::move(done->storeError));
+    }
+    if (done->settings) {
+        m_settingsUnusable = done->settingsUnusable;
+        NoteSave(m_settingsFile, "settings.json", done->wroteSettings, std::move(done->settingsError));
+    }
+}
+
+// Ends the save the job thread has, so that the render thread may write the files itself: one not begun yet
+// is taken back, one being written is waited for (the job thread takes a save before any job, so the wait
+// is that one save).
+void App::EndSave() {
+    if (!m_savePosted) return;
+    {
+        std::unique_lock<std::mutex> lock(m_shared->mu);
+        if (m_shared->save) {
+            m_shared->save.reset();
+            m_settingsFile.TakenBack();
+            m_storeFile.TakenBack();
+            m_savePosted = false;
+            return;
+        }
+        m_shared->saveCv.wait(lock, [this] { return !m_shared->saving; });
+    }
+    ApplySave();
+}
+
+void App::NoteSave(WriteBehind& file, const char* name, bool saved, std::string error) {
+    if (saved) {
+        const bool again = !file.Error().empty();
+        file.Saved();
+        if (again) LogInfo(std::string(name) + " is saved again");
+        return;
+    }
+    const std::string before = file.Error();
+    file.Failed(NowMs(), std::move(error));
+    if (file.Error() != before) LogProblem(std::string(name) + " was not saved: " + file.Error());
+}
+
+// ---- Demo mode (CLAUDE.md "Demo mode") ----
 
 void App::LoadDemo() {
     m_demo = m_demoOpenAll = m_demoMouseSet = m_demoWindow = false;
@@ -436,8 +564,7 @@ bool App::WaitForJob(int64_t timeoutMs) {
 }
 
 // The demo's start is synchronous on purpose: a preview tool draws a handful of frames and takes its
-// picture, so the data, the demo build and the readers' first pass must be there before frame one.
-// Never reached in normal use.
+// picture, so the data, the demo build and the readers' first passes must be there before frame one.
 void App::SettleDemo() {
     WaitForJob(60000);   // the data files
     if (!m_demoBuild.empty()) {
@@ -460,7 +587,7 @@ void App::SettleDemo() {
         }
     }
     if (m_readsGame && m_shared->watcherThread.joinable()) {
-        // A few full passes of the readers over the capture, with the tree data in place.
+        // Five full passes of the readers over the capture, with the tree data in place.
         uint64_t base = 0;
         {
             std::lock_guard<std::mutex> lock(m_shared->mu);
@@ -482,21 +609,35 @@ void App::SettleDemo() {
     InvalidateDerived();
 }
 
-// ---------------------------------------------------------------------------------------------
-// Threads
-// ---------------------------------------------------------------------------------------------
+// ---- Threads ----
 
 void App::JobMain() {
     Shared& sh = *m_shared;
     for (;;) {
         std::function<JobResult()> job;
+        std::unique_ptr<SaveJob> save;
         {
             std::unique_lock<std::mutex> lock(sh.mu);
-            sh.jobCv.wait(lock, [&sh] { return sh.stop || sh.hasJob; });
+            sh.jobCv.wait(lock, [&sh] { return sh.stop || sh.hasJob || sh.save; });
             if (sh.stop) return;
-            job = std::move(sh.job);
-            sh.job = nullptr;
-            sh.hasJob = false;
+            if (sh.save) {   // before a job posted since: it is short, and SaveNow() may be waiting for it
+                save = std::move(sh.save);
+                sh.saving = true;
+            } else {
+                job = std::move(sh.job);
+                sh.job = nullptr;
+                sh.hasJob = false;
+            }
+        }
+        if (save) {
+            save->Run();
+            {
+                std::lock_guard<std::mutex> lock(sh.mu);
+                sh.saved = std::move(save);
+                sh.saving = false;
+            }
+            sh.saveCv.notify_all();
+            continue;
         }
         JobResult r;
         try {
@@ -548,8 +689,8 @@ void App::WatcherMain() {
                     lastCharMs = 0;
                 }
                 if (sh.kick) {
-                    // "At once" (the RetryTimer rule, core/Game.h): every reader rediscovers on this
-                    // very tick, the character's passives included (they are otherwise read at 2 Hz).
+                    // "At once" (the RetryTimer rule, core/Game.h): every reader rediscovers on this very
+                    // tick, and the character's passives and the player are read without waiting their period.
                     sh.kick = false;
                     treeReader.Kick();
                     charReader.Kick();
@@ -601,16 +742,15 @@ void App::WatcherMain() {
             }
             view->player = player;
             view->serial = ++serial;
-            view->publishedMs = t.nowMs;
 
-            // The support Gemcutting window counts while its hints are on (the reader runs either way: the
-            // Diagnostics card names its state).
-            const bool panelOpen = view->treeOpen || view->gear->panelOpen || view->skills->panelOpen ||
-                                   (view->gemcut->open && sh.gemcutOn.load(std::memory_order_relaxed));
-            period = !t.status.inGame ? kPeriodIdleMs : panelOpen ? kPeriodPanelMs : kPeriodGameMs;
+            // A panel counts while its hints are on and a build is followed: else nothing is drawn on it.
+            // (The readers run either way: the tabs and the Diagnostics card show their state.)
+            const bool hasBuild = sh.hasBuild.load();
+            const bool panelOpen = PanelHints::FromBits(sh.panelHints.load(std::memory_order_relaxed))
+                                       .AnyOpen(view->treeOpen, view->gear->panelOpen, view->skills->panelOpen, view->gemcut->open);
+            period = !t.status.inGame ? kPeriodIdleMs : (hasBuild && panelOpen) ? kPeriodPanelMs : kPeriodGameMs;
             // The host polls WantsOverlay() also while it draws no plugin frame: keep it current here.
-            m_wantsOverlay.store(t.status.inGame && sh.hasBuild.load() && (panelOpen || sh.windowShown.load()),
-                                 std::memory_order_relaxed);
+            m_wantsOverlay.store(t.status.inGame && hasBuild && (panelOpen || sh.windowShown.load()), std::memory_order_relaxed);
             std::lock_guard<std::mutex> lock(sh.mu);
             sh.view = std::move(view);
         } catch (...) {
@@ -622,9 +762,7 @@ void App::WatcherMain() {
     }
 }
 
-// ---------------------------------------------------------------------------------------------
-// Jobs
-// ---------------------------------------------------------------------------------------------
+// ---- Jobs ----
 
 bool App::PostJob(JobKind kind, std::function<JobResult()> job) {
     if (!m_started || !m_shared || m_job != JobKind::None || !m_shared->jobThread.joinable()) return false;
@@ -644,8 +782,8 @@ void App::PostLoadData(bool removeDownloaded) {
     const std::filesystem::path dataDir = m_dataDir, configDir = m_configDir;
     const bool downloaded = m_settings.treeSource == "downloaded";
     // A downloaded (unstripped) tree.json names no version: the update job stored the folder it came from.
-    const std::string downloadedVersion = m_settings.treeDownloadedVersion;
-    const bool posted = PostJob(JobKind::LoadData, [dataDir, configDir, downloaded, downloadedVersion, removeDownloaded]() {
+    const std::string downloadedVersion = m_settings.treeDownloadedVersion, downloadedOver = m_settings.treeDownloadedOver;
+    const bool posted = PostJob(JobKind::LoadData, [dataDir, configDir, downloaded, downloadedVersion, downloadedOver, removeDownloaded]() {
         JobResult r;
         r.kind = JobKind::LoadData;
         r.bundledAgain = removeDownloaded;
@@ -657,12 +795,14 @@ void App::PostLoadData(bool removeDownloaded) {
         std::string bundledErr;
         const bool bundledOk = LoadTreeFile(dataDir / L"tree.json", *bundled, &bundledErr);
         if (downloaded && LoadTreeFile(configDir / L"tree.json", *tree, &err, downloadedVersion) &&
-            (!bundledOk || DownloadedTreeWins(tree->treeVersion, bundled->treeVersion))) {
+            (!bundledOk || DownloadedTreeWins(tree->treeVersion, bundled->treeVersion, downloadedOver, bundled->commit))) {
+            tree->InheritRemoved(*bundled);
             r.treeFrom = "downloaded";
             r.treeFileTime = FileUnixSeconds(configDir / L"tree.json");
         } else {
-            // A download of an OLDER version than the bundled data (made under an earlier release) gives
-            // way to it; the file stays until the next update or "Use bundled data".
+            // A download of an OLDER version than the bundled data, or of the same one made over other data
+            // (under an earlier release), gives way to it; the file stays until the next update or
+            // "Use bundled data".
             if (downloaded && !tree->Empty()) r.olderDownload = tree->treeVersion.empty() ? std::string("?") : tree->treeVersion;
             else if (downloaded) r.warning = "the downloaded tree data could not be loaded (" + err + "): the bundled data is used";
             if (bundledOk) {
@@ -694,8 +834,8 @@ bool App::StartImport(std::string text) {
         return false;
     }
     const std::shared_ptr<const GemData> gems = m_gems;
-    // The tree data in use (immutable): a Mobalytics build resolves its class, ascendancy and choice
-    // passives through it (Mobalytics.h).
+    // A Mobalytics build resolves its class, ascendancy and choice passives through the tree data in use
+    // (Mobalytics.h).
     const std::shared_ptr<const PassiveTree> tree = m_tree;
     const std::atomic<bool>* cancel = &m_shared->cancel;   // lives until Stop() has joined the job thread
     const bool offline = m_demo;                           // a demo never uses the network
@@ -720,6 +860,26 @@ bool App::StartImport(std::string text) {
     return true;
 }
 
+bool App::ImportWhenFree(std::string text) {
+    if (!m_started) return false;
+    if (m_job == JobKind::None) return StartImport(std::move(text));
+    m_waitingImport = std::move(text);
+    m_importWaiting = true;
+    return true;
+}
+
+void App::DropWaitingImport() {
+    m_importWaiting = false;
+    std::string().swap(m_waitingImport);   // up to a few MiB: the memory goes too
+}
+
+void App::StartWaitingImport() {
+    if (!m_importWaiting || m_job != JobKind::None) return;
+    std::string text = std::move(m_waitingImport);
+    DropWaitingImport();
+    StartImport(std::move(text));
+}
+
 void App::CancelJob() {
     if (m_started && m_shared && m_job != JobKind::None) m_shared->cancel.store(true);
 }
@@ -727,8 +887,8 @@ void App::CancelJob() {
 bool App::UpdateTreeData() {
     if (!m_started || m_job != JobKind::None) return false;
     if (m_demo) {
-        // A demo never uses the network (the guide's "Demo mode"; StartImport is offline too): its
-        // renders must not depend on what GitHub serves today, nor replace the demo's tree data.
+        // StartImport is offline in a demo too: its renders must not depend on what GitHub serves today, nor
+        // may a download replace the demo's tree data.
         JobNote& note = m_notes[static_cast<size_t>(JobKind::UpdateTree)];
         note = JobNote{};
         note.tone = JobNote::Tone::Error;
@@ -741,8 +901,8 @@ bool App::UpdateTreeData() {
     const bool posted = PostJob(JobKind::UpdateTree, [configDir, dataDir, cancel]() {
         JobResult r;
         r.kind = JobKind::UpdateTree;
-        // The listing, the newest version's tree.json or (from 1_0 on) its tree.lua in the JSON form,
-        // parsed before it replaces anything (TreeData.h DownloadNewestTree).
+        // The listing, then the newest version's tree.json or, where it has none, its tree.lua in the JSON
+        // form, parsed before it replaces anything (TreeData.h DownloadNewestTree).
         const HttpFn http = [](const HttpRequest& req, size_t maxBytes, uint32_t timeoutMs, const std::atomic<bool>* c) {
             return HttpSend(req, maxBytes, timeoutMs, c, kTreeUpdateHosts);
         };
@@ -770,6 +930,8 @@ bool App::UpdateTreeData() {
                           std::to_string(r.treeCheck.lostChoices) + " passives that hold a choice in the bundled data: not used";
                 return r;
             }
+            d.tree.InheritRemoved(bundled);
+            r.bundledCommit = bundled.commit;
         } else {
             r.warning += (r.warning.empty() ? "" : "; ") + std::string("the bundled tree data could not be read to check the download: ") + err;
         }
@@ -778,7 +940,6 @@ bool App::UpdateTreeData() {
             r.error = "cancelled";
             return r;
         }
-        // Saved in the JSON form: the loader stays JSON-only.
         if (!WriteFileAtomic(configDir / L"tree.json", d.jsonText, &err)) {
             r.error = "the tree data could not be saved: " + err;
             return r;
@@ -802,6 +963,7 @@ bool App::UseBundledData() {
     if (!m_started || m_job != JobKind::None) return false;
     m_settings.treeSource = "bundled";
     m_settings.treeDownloadedVersion.clear();
+    m_settings.treeDownloadedOver.clear();
     ConfigChanged();
     PostLoadData(true);
     if (m_job != JobKind::LoadData) return false;
@@ -830,11 +992,12 @@ bool App::PostWriteBuildFile(bool automatic) {
     auto build = std::make_shared<const StoredBuild>(*m_active.build);
     const ActiveSets sets = m_active.sets;
     const std::shared_ptr<const PassiveTree> tree = m_tree;
+    const std::shared_ptr<const GemData> gems = m_gems;
     const Stage* stage = m_active.StageInfo();
     const std::string stageTitle = stage ? stage->title : std::string();
     const std::string previous = m_settings.buildFileName;
     const std::string key = BuildFileKey();
-    const bool posted = PostJob(JobKind::WriteBuildFile, [build, sets, tree, stageTitle, previous, key, automatic]() {
+    const bool posted = PostJob(JobKind::WriteBuildFile, [build, sets, tree, gems, stageTitle, previous, key, automatic]() {
         JobResult r;
         r.kind = JobKind::WriteBuildFile;
         r.fileKey = key;
@@ -844,7 +1007,7 @@ bool App::PostWriteBuildFile(bool automatic) {
             r.file.error = "the Documents folder could not be found";
             return r;
         }
-        const std::string json = BuildFileJson(*build, sets, tree.get(), stageTitle);
+        const std::string json = BuildFileJson(*build, sets, tree.get(), stageTitle, gems.get());
         if (json.empty()) {
             r.file.error = "this stage has nothing to write";
             return r;
@@ -891,6 +1054,9 @@ bool App::RemoveBuildFile() {
 
 void App::KeepBuildFileUpdated() {
     if (!m_settings.buildFileKeepUpdated || m_demo || m_job != JobKind::None || !m_active.build || !m_tree) return;
+    // Never a guess: before the character was seen the stage is only a fallback, and the file would hold one
+    // the player does not follow. (The Write button writes the stage shown.)
+    if (!StageKnown(m_active.choice, m_active.stages.size())) return;
     // Nothing the file depends on moved since the last look and no write is waiting: no key text is
     // built on an ordinary frame.
     const uint64_t seen = m_storeRev ^ (static_cast<uint64_t>(m_active.sets.spec + 1) << 40) ^
@@ -929,33 +1095,31 @@ void App::OpenBuildFolder() {
     }
 }
 
-// ---------------------------------------------------------------------------------------------
-// Pump
-// ---------------------------------------------------------------------------------------------
+// ---- Pump ----
 
-void App::Pump() {
+void App::Pump(bool typing) {
     if (!m_started) return;
     m_lastPumpMs = NowMs();
     DrainResults();
+    StartWaitingImport();
     TakeView();
     RebuildDerived();
     RebuildGemcut();
-    PollSkillsWindow();
+    PollSkillsWindow(typing);
     UpdateWantsOverlay();
     KeepBuildFileUpdated();
     FlushSaves(false);
 }
 
-// The "Build skills" window (SkillsWindowState, core/Settings.h): the mode's own answer, flipped by
-// the hotkey, the button or the window's close until that answer changes. Pump runs twice in a frame
-// that draws both the overlay and the settings page: the key's edge is taken once (m_hotkeyWasDown).
-void App::PollSkillsWindow() {
+// The "Build skills" window (SkillsWindowState, core/Settings.h). Pump runs twice in a frame that draws both
+// the overlay and the settings page: HotkeyEdge takes the key's press once. Game.IsForeground() counts the
+// program's own windows as the game in front, so the key is ignored while it is being bound there and while
+// `typing`.
+void App::PollSkillsWindow(bool typing) {
     const int vk = m_settings.skillsWindowHotkey;
     const bool down = vk > 0 && vk < 256 && m_ctx && m_hostCompatible && !m_demo && m_ctx->Game.IsForeground() &&
-                      !PluginUi::IsCapturingHotkey() && (GetAsyncKeyState(vk) & 0x8000) != 0;
-    const bool pressed = down && !m_hotkeyWasDown;
-    m_hotkeyWasDown = down;
-    // A preview has no key to press: demo.json's "window" shows it whatever the mode says.
+                      (GetAsyncKeyState(vk) & 0x8000) != 0;
+    const bool pressed = m_hotkey.Pressed(down, typing || PluginUi::IsCapturingHotkey());
     const SkillsWindowMode mode = (m_demo && m_demoWindow) ? SkillsWindowMode::Always : m_settings.skillsWindowMode;
     m_skillsWindow.Update(mode, m_view->skills->panelOpen, m_active.build != nullptr, pressed);
 }
@@ -1014,10 +1178,12 @@ void App::ApplyLoadData(JobResult& r) {
         m_treeInfo.nodes = static_cast<int>(m_tree->nodes.size());
         m_treeInfo.fileTime = r.treeFileTime;
     }
-    // The downloaded copy did not load: stay on the bundled data until the user updates again.
+    // The downloaded copy did not load, or is older than the bundled data: stay on the bundled data until the
+    // user updates again.
     if (m_tree && r.treeFrom == "bundled" && m_settings.treeSource != "bundled") {
         m_settings.treeSource = "bundled";
         m_settings.treeDownloadedVersion.clear();
+        m_settings.treeDownloadedOver.clear();
         ConfigChanged();
     }
     if (!r.error.empty()) LogProblem(r.error);
@@ -1033,9 +1199,13 @@ void App::ApplyLoadData(JobResult& r) {
     } else if (!r.olderDownload.empty() && m_tree) {
         // Said once: the settings now name the bundled data, so the next start loads it without a word.
         note.tone = JobNote::Tone::Ok;
-        note.text = TrF("tree_download_older", {{"old", r.olderDownload}, {"version", m_tree->treeVersion}});
-        LogInfo("the downloaded tree data of version " + r.olderDownload + " is older than the bundled data of version " +
-                m_tree->treeVersion + ": the bundled data is used");
+        const bool sameVersion = CompareTreeVersions(r.olderDownload, m_tree->treeVersion) == 0;
+        note.text = sameVersion ? std::string(Tr("tree_download_outdated"))
+                                : TrF("tree_download_older", {{"old", r.olderDownload}, {"version", m_tree->treeVersion}});
+        LogInfo("the downloaded tree data of version " + r.olderDownload +
+                (sameVersion ? " was made over the data of another plugin version"
+                             : " is older than the bundled data of version " + m_tree->treeVersion) +
+                ": the bundled data is used");
     }
     PublishTree();
 }
@@ -1059,9 +1229,13 @@ void App::ApplyUpdateTree(JobResult& r) {
         LogProblem("tree update: " + cause);
         return;
     }
+    // Every Ok sentence of a load says that the bundled data is in use, which ends here. A problem it named
+    // (a gem file that did not load) stays.
+    if (JobNote& load = m_notes[static_cast<size_t>(JobKind::LoadData)]; load.tone == JobNote::Tone::Ok) load = JobNote{};
     m_tree = r.tree;
     m_settings.treeSource = "downloaded";
     m_settings.treeDownloadedVersion = r.treeVersion;
+    m_settings.treeDownloadedOver = r.bundledCommit;
     ConfigChanged();
     m_treeInfo = TreeInfo{};
     m_treeInfo.loaded = true;
@@ -1074,7 +1248,7 @@ void App::ApplyUpdateTree(JobResult& r) {
     note.tone = JobNote::Tone::Ok;
     note.text = TrF("tree_update_ok", {{"version", m_tree->treeVersion}, {"nodes", std::to_string(m_tree->nodes.size())}});
     if (r.treeCheck.unnamedOptions > 0) {
-        // New choice passives the game list cannot name: said, never silent (a Mobalytics pick on one is dropped).
+        // Said, never silent: a Mobalytics pick on a choice passive the game list cannot name is dropped.
         note.text += " " + TrF("tree_update_new_options", {{"n", std::to_string(r.treeCheck.unnamedOptions)}});
         note.detail = std::to_string(r.treeCheck.unnamedOptions) + " options of choice passives have no game Id in data/game_passives.json";
         LogInfo("tree update: " + note.detail);
@@ -1102,9 +1276,8 @@ void App::ApplyImport(JobResult& r) {
         if (!cancelled) LogInfo("import failed: " + r.import.detail);
         return;
     }
-    // The same build again (the trees, skills and items of a build the list already has): no second
-    // row. The build of the list is followed, as a fresh import would be. Copies first: SelectBuild
-    // rebuilds what points into the store.
+    // A build the list already has gets no second row: the stored one is followed, as a fresh import would
+    // be. Copies first: SelectBuild rebuilds what points into the store.
     if (const StoredBuild* same = m_store.FindSame(r.import.build)) {
         const std::string id = same->id, name = same->name;
         for (const std::string& w : r.import.warnings) LogInfo("import: " + w);
@@ -1117,9 +1290,9 @@ void App::ApplyImport(JobResult& r) {
     }
     std::vector<std::string> warnings;
     bool tooLarge = false;
-    // AddWithinLimit may reallocate the store's vector on EVERY path (it adds the build and, when
-    // the file guard refuses it, takes it out again): m_active.build would dangle. Drop it before
-    // and resolve it again right after, whatever the outcome.
+    // AddWithinLimit may reallocate the store's vector on EVERY path (it adds the build and, when the file
+    // guard refuses it, takes it out again): m_active.build would dangle. Dropped before, resolved again right
+    // after, whatever the outcome.
     m_active = ActiveView{};
     const std::string id = m_store.AddWithinLimit(r.import.build, r.import.source, UnixSeconds(), &warnings, &tooLarge);
     InvalidateDerived();
@@ -1131,8 +1304,6 @@ void App::ApplyImport(JobResult& r) {
         note.detail = tooLarge ? "builds.json would grow past its size limit" : "the build could not be stored";
         return;
     }
-    // The in-memory store is the live state: the build is selected here and its hints show on
-    // the next frame. Nothing is reloaded from disk.
     m_lastImportedId = id;
     m_settings.selectedBuild = id;
     ConfigChanged();
@@ -1191,10 +1362,9 @@ void App::ResolveActive() {
     m_active = ActiveView{};
     m_active.build = m_store.Find(m_settings.selectedBuild);
     if (!m_active.build) return;
-    // What the character's list can never hold: the class and ascendancy starts, and the ids of the
-    // build's trees that the tree data does not know (an older tree version's passives). Without them
-    // such a tree would never count as finished and the automatic stage would stay on it. The same
-    // list and the tree data count the stage's points as the player spends them, the ascendancy apart.
+    // Without NeverListedIds (Loadouts.h) a tree that names a start, a quest-reward passive or one the game no
+    // longer has would never count as finished, and the automatic stage would stay on it. The same list and the
+    // tree data count the stage's points as the player spends them, the ascendancy apart.
     const std::vector<uint16_t> neverListed = m_tree ? NeverListedIds(*m_tree, *m_active.build) : std::vector<uint16_t>();
     m_active.stages = BuildStages(*m_active.build, &neverListed, m_tree.get());
     const CharState& c = *m_view->character;
@@ -1204,15 +1374,17 @@ void App::ResolveActive() {
     sc.level = c.valid ? c.level : (m_view->player.valid ? m_view->player.level : 0);
     sc.allocated = c.valid ? &allocated : nullptr;
     sc.neverListed = &neverListed;
-    m_active.choice = ChooseStage(*m_active.build, m_active.stages, sc);
+    // While nothing is known of the character (every loading screen, the character select) the stage it last
+    // decided stays, so the tabs, the "Build skills" window and the .build file do not change stage.
+    m_active.choice = m_stageMemory.Follow(*m_active.build, m_active.stages, sc.followLevel, ChooseStage(*m_active.build, m_active.stages, sc));
     m_active.sets = ResolveSets(*m_active.build, m_active.stages, m_active.choice.stage);
 }
 
 void App::RebuildDerived() {
-    // Everything derived is rebuilt together when any input moved: the store / selection / settings /
-    // tree and gem data (m_storeRev), the character's passives and level, the equipped items, the
-    // character's skills. "Known" bits are part of the key: a list that turns from unknown to known
-    // (or back) changes every verdict even when its serial did not move.
+    // Everything derived is rebuilt together when any input moved: the store / selection / settings / tree
+    // and gem data (m_storeRev), the character's passives and level, the equipped items, the character's
+    // skills. "Known" bits are part of the key: a list that turns from unknown to known (or back) changes
+    // every verdict even when its serial did not move.
     const GameView& v = *m_view;
     const uint64_t key[4] = {
         m_storeRev,
@@ -1225,9 +1397,7 @@ void App::RebuildDerived() {
     ++m_skillAdviceRev;   // RebuildGemcut follows
 
     ResolveActive();
-    const uint64_t planSerial = m_plan.serial + 1;
     m_plan = PlanView{};
-    m_plan.serial = planSerial;
     m_gearAdvice = GearAdvice{};
     m_skillAdvice = SkillAdvice{};
     m_gemcutSkills = SkillAdvice{};
@@ -1263,9 +1433,10 @@ void App::RebuildDerived() {
         m_plan.ascendancy = in.ascendancy;
         if (buildAsc && buildAsc->nodesName == in.ascendancy) m_plan.ascendancyName = buildAsc->name;
         else if (const AscendancyInfo* a = m_tree->AscendancyByNodesName(in.ascendancy)) m_plan.ascendancyName = a->name;
-        m_plan.treeOlder = !spec->treeVersion.empty() && !m_tree->treeVersion.empty() &&
-                           CompareTreeVersions(spec->treeVersion, m_tree->treeVersion) < 0;
         m_plan.plan = BuildPlan(in);
+        m_plan.treeOlder = !m_plan.plan.removedTarget.empty() ||
+                           (!spec->treeVersion.empty() && !m_tree->treeVersion.empty() &&
+                            CompareTreeVersions(spec->treeVersion, m_tree->treeVersion) < 0);
         m_plan.valid = m_plan.plan.Valid();
         if (m_plan.valid) m_plan.numbers = Annotate(*m_tree, m_plan.plan);
     }
@@ -1274,9 +1445,9 @@ void App::RebuildDerived() {
     m_gemcutSkills = GemcutSkillAdvice(*build, m_active.sets.skillSet, v.skills.get(), m_gems.get());
 }
 
-// The card and the tile marks on the support Gemcutting window: made again when the selection, the
-// column's tabs, the tile index or the skill advice (RebuildDerived: the build, the settings, the
-// character's skills, the gem data) moved. Cheap (one pass over the tiles), and only then.
+// Made again only when the selection, its name (it can come late, and the card of a skill that is not in the
+// build shows it), the column's tabs, the tile index or the skill advice (RebuildDerived) moved; one pass over
+// the tiles.
 void App::RebuildGemcut() {
     const GemcutState& g = *m_view->gemcut;
     GemcutKey key;
@@ -1284,6 +1455,7 @@ void App::RebuildGemcut() {
     key.selection = g.selection;
     key.entity = g.selectedEntity;
     key.gemId = g.selectedGemId;
+    key.name = g.selectedName;
     key.tabsSerial = g.tabsSerial;
     key.tilesSerial = g.tilesSerial;
     key.tilesKnown = g.tilesKnown;
@@ -1299,9 +1471,10 @@ void App::UpdateWantsOverlay() {
     m_shared->hasBuild.store(hasBuild);
     const bool windowShown = m_skillsWindow.Shown();
     m_shared->windowShown.store(windowShown);
-    m_shared->gemcutOn.store(m_settings.showGemcut);
+    const PanelHints hints = PanelHints::Of(m_settings);
+    m_shared->panelHints.store(hints.Bits());
     const GameView& v = *m_view;
-    const bool panelOpen = v.treeOpen || v.gear->panelOpen || v.skills->panelOpen || (v.gemcut->open && m_settings.showGemcut);
+    const bool panelOpen = hints.AnyOpen(v.treeOpen, v.gear->panelOpen, v.skills->panelOpen, v.gemcut->open);
     m_wantsOverlay.store(m_hostCompatible && v.status.inGame && hasBuild && (panelOpen || windowShown),
                          std::memory_order_relaxed);
 }
@@ -1317,8 +1490,8 @@ void App::ReadOverlayFrame() {
     if (!m_started || !m_game || !m_readsGame) return;
     if (!m_demo && !m_ctx) return;
     m_frame.inGame = v.status.inGame;
-    // Without the host's overlay DrawUI runs inside the menu window: nothing is drawn over the game,
-    // so nothing of the game is read either. A demo has no host overlay: it counts as running.
+    // Without the host's overlay nothing is drawn over the game, so nothing of the game is read either
+    // (App.h OverlayFrame). A demo has no host overlay: it counts as running.
     m_frame.overlayActive = m_demo || m_ctx->Game.IsOverlayMode();
     m_frame.menuVisible = !m_demo && m_ctx->Game.IsMenuVisible();
     m_frame.clientW = v.status.clientW;
@@ -1345,44 +1518,40 @@ void App::ReadOverlayFrame() {
     m_frame.gemcutOpen = v.gemcut->open;
     if (!m_active.build || !m_frame.overlayActive) return;   // nothing is drawn, so nothing is read
 
-    // The only game reads on the render thread (CLAUDE.md "Threads").
-    // The watcher's "open" flags are a period old (16 ms while a panel is open, plus its tick's own
-    // reads): for a frame or more after the player closes a panel they still say open. This frame's
-    // own read of the panel's visible bit wins, so no ring, mark or card is drawn where a closed panel
-    // was (fail closed: an element that cannot be read counts as closed).
+    // The watcher's "open" flags are a period old (16 ms while a panel is open, plus its tick's own reads):
+    // for a frame or more after the player closes a panel they still say open. This frame's own read of the
+    // panel's visible bit wins, so nothing is drawn where a closed panel was (fail closed: an element that
+    // cannot be read counts as closed).
     // The plan's node indices and the table's are one index space only when both use the same tree data.
     if (m_frame.treeOpen && v.tree->found && v.tree->tree == m_tree && m_settings.showTree) {
         m_frame.pose = ReadTreePose(*m_game, *v.tree);
         if (!m_frame.pose.panelVisible) m_frame.treeOpen = false;
     }
-    const bool gearHints = m_settings.showGearCard || m_settings.showSlotMarks;
-    const bool skillHints = m_settings.showSkillMarks || m_settings.showMissingSkills;
-    // One element read per panel, and only for a panel whose frame is read below or whose warning
-    // line could show.
+    const PanelHints hints = PanelHints::Of(m_settings);
+    const bool gearHints = hints.gear, skillHints = hints.skills;
+    // One element read, only for a panel whose frame is read below or whose warning line could show.
     const auto stillOpen = [this](uint64_t panel) {
         if (panel == 0) return false;
         const UiElem e = m_game->UiRead(panel);
         return e.valid && e.visible;
     };
-    // The warning lines too: a table with a problem that still knows its panel (a data mismatch, no
-    // slots) is asked the same way. With no panel address at all the watcher's flag stands, so the
-    // "panel not found" warning of the tree can show.
+    // A table with a problem that still knows its panel (a data mismatch, say) is asked the same way. With no
+    // panel address at all the watcher's flag stands, so the tree's "panel not found" warning can show.
     if (m_frame.treeOpen && m_settings.showTree && !v.tree->found && v.tree->panel != 0 && !stillOpen(v.tree->panel))
         m_frame.treeOpen = false;
     if (m_frame.skillsOpen && skillHints && !stillOpen(v.skills->panel)) m_frame.skillsOpen = false;
     if (m_frame.inventoryOpen && (v.gear->found || v.gear->panel != 0) && (gearHints || (skillHints && m_frame.skillsOpen)) &&
         !stillOpen(v.gear->panel))
         m_frame.inventoryOpen = false;
-    // The Skills overlay places its cards by the inventory panel's rect (GearFrame::panel) while both
-    // panels are open, so the gear frame is read for it too, also with the gear hints off.
+    // The Skills overlay places its cards by the inventory panel's rect (GearFrame::panel) while both panels are
+    // open, so the gear frame is read for it too, also with the gear hints off.
     if (m_frame.inventoryOpen && v.gear->found && (gearHints || (skillHints && m_frame.skillsOpen)))
         m_frame.gearFrame = ReadGearFrame(*m_game, *v.gear, m_frame.mouse, m_frame.mouseValid);
     if (m_frame.skillsOpen && skillHints) m_frame.skillsFrame = ReadSkillsFrame(*m_game, *v.skills);
 
-    // The support Gemcutting window, while its hints are on and there is something to say: this frame's
-    // visible bit and selection (ReadGemcutFrame fails closed on either: a window closed or a skill picked
-    // since the watcher's read counts as closed), the game's tooltip and the marked tiles. Marks only
-    // when the advice indexes this very tile index.
+    // The Gemcutting window, only when there is something to say. ReadGemcutFrame fails closed: a window
+    // closed or a skill picked since the watcher's read counts as closed. Marks only when the advice indexes
+    // this very tile index.
     if (m_frame.gemcutOpen && m_settings.showGemcut && v.gemcut->found && v.gemcut->selection != GemcutSelection::None &&
         m_gemcutAdvice.card != GemcutCard::None && m_gemcutAdvice.selectedEntity == v.gemcut->selectedEntity) {
         static const std::vector<int> kNoTiles;
@@ -1392,9 +1561,7 @@ void App::ReadOverlayFrame() {
     }
 }
 
-// ---------------------------------------------------------------------------------------------
-// Actions
-// ---------------------------------------------------------------------------------------------
+// ---- Actions ----
 
 void App::ConfigChanged() {
     m_settingsFile.Changed(NowMs());
@@ -1409,7 +1576,7 @@ void App::ResetDisplay() {
 void App::StoreChanged() {
     m_storeFile.Changed(NowMs());
     ++m_storeRev;
-    // Pointers into the store may have moved: resolve again before anyone reads m_active.
+    // Pointers into the store may have moved.
     InvalidateDerived();
 }
 
@@ -1486,9 +1653,7 @@ void App::CloseSkillsWindow() {
     if (m_started) UpdateWantsOverlay();
 }
 
-// ---------------------------------------------------------------------------------------------
-// Diagnostics
-// ---------------------------------------------------------------------------------------------
+// ---- Diagnostics ----
 
 void App::LogInfo(const std::string& line) {
     if (m_ctx && m_hostCompatible) m_ctx->Log.Info(("Build Planner: " + line).c_str());
@@ -1523,7 +1688,6 @@ std::string App::DiagnosticsText() const {
                      ", area serial " + num(static_cast<long long>(v.status.areaSerial)));
     line("player", v.player.valid ? "level " + num(v.player.level) + ", " + v.player.path : std::string("unknown"));
 
-    // The data.
     if (m_treeInfo.loaded) {
         line("tree data", m_treeInfo.from + ", version " + m_treeInfo.treeVersion + ", " + num(m_treeInfo.nodes) + " nodes" +
                               (m_treeInfo.source.empty() ? std::string() : ", source " + m_treeInfo.source) +
@@ -1546,13 +1710,14 @@ std::string App::DiagnosticsText() const {
     }
     line("gem data", m_gems ? num(static_cast<long long>(m_gems->Size())) + " gems" : std::string("not loaded"));
 
-    // The five readers.
     const TreeTable& t = *v.tree;
     line("tree panel", std::string("open ") + YesNo(v.treeOpen) + ", found " + YesNo(t.found) + ", problem " + Name(t.problem) +
                            ", nodes " + num(static_cast<long long>(t.nodes.size())) + ", candidates " + num(t.candidates) +
                            ", resolved " + num(t.resolved) + ", coverage " + num(static_cast<long long>(t.coverage * 100.0f + 0.5f)) +
                            "%, via " + (t.viaShortcut ? "the slot" : "the structure") +
                            (t.ascendancy.empty() ? std::string() : ", ascendancy " + t.ascendancy) +
+                           ", scale check " + (t.scaleCheck > 0.0f ? num(std::lround(std::min(t.scaleCheck, 100.0f) * 1000.0f)) + "/1000"
+                                                                   : std::string("not measured")) +
                            (t.found && t.tree != m_tree ? ", OTHER tree data than the plan's" : ""));
     const CharState& c = *v.character;
     line("character", std::string("valid ") + YesNo(c.valid) + ", problem " + Name(c.problem) + ", level " + num(c.level) +
@@ -1572,7 +1737,8 @@ std::string App::DiagnosticsText() const {
                                   "), quest-reward passives " + num(static_cast<long long>(c.questPassives.size())) +
                                   " (game counter " + (c.questCounter >= 0 ? num(c.questCounter) : std::string("not read")) +
                                   ", in the granted list " + num(c.questGranted) + "), granted ids unknown " +
-                                  num(c.grantedUnknown) + ", class byte " +
+                                  num(c.grantedUnknown) + ", jewel socket ids unknown " + num(c.jewelUnknown) +
+                                  ", class byte " +
                                   (c.classByte >= 0 ? OffsetHex(static_cast<uint32_t>(c.classByte)) : std::string("not read")) +
                                   ", field shift " + (c.fieldShift < 0 ? "-" + OffsetHex(static_cast<uint32_t>(-c.fieldShift))
                                                                        : OffsetHex(static_cast<uint32_t>(c.fieldShift))));
@@ -1591,12 +1757,12 @@ std::string App::DiagnosticsText() const {
                                   " (known " + YesNo(gc.tabsKnown) + "), rows " + num(gc.tierRows) + ", tiles " + num(gc.tilesTotal) +
                                   " (failed " + num(gc.tilesFailed) + ", known " + YesNo(gc.tilesKnown) + ")");
 
-    // The selection and what follows from it.
     line("builds", num(static_cast<long long>(m_store.builds.size())) + " stored" +
                        (m_store.PendingFileVerdict() == StoreFileVerdict::Unusable ? ", builds.json was NOT usable at the start (kept, moved aside at the next save)"
                         : m_store.PendingFileVerdict() == StoreFileVerdict::Newer  ? ", builds.json is from a NEWER plugin (kept, moved aside at the next save)"
                                                                                     : ""));
     if (!m_storeFile.Error().empty()) line("builds.json not saved", m_storeFile.Error());
+    if (m_settingsUnusable) line("settings.json", "NOT usable at the start (kept, moved aside at the next save)");
     if (!m_settingsFile.Error().empty()) line("settings.json not saved", m_settingsFile.Error());
     if (const StoredBuild* b = m_active.build) {
         line("build", b->className + (b->ascendName.empty() ? std::string() : " / " + b->ascendName) + ", level " + num(b->level) +
@@ -1637,7 +1803,7 @@ std::string App::DiagnosticsText() const {
                               ", missing " + num(m_gemcutAdvice.missingSkills) +
                               ", tile marks " + num(static_cast<long long>(m_gemcutAdvice.tiles.size())));
 
-    // Offsets: the files read and every value that is not the built-in one.
+    // Offsets: the files read, and every value that is an override or differs from the built-in one.
     line("offsets", std::string("data file ") + (m_offsets.dataFileRead ? "read" : "not read") + ", config file " +
                         (m_offsets.configFileRead ? "read" : "none"));
     const std::span<const OffsetField> fields = OffsetFields();

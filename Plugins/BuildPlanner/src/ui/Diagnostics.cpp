@@ -1,10 +1,7 @@
-// BuildPlanner - the Diagnostics card
+// Diagnostics.cpp - the Diagnostics card that ends every settings tab: what each reader sees, the tree data
+// and the offsets in use, the last problems and the actions on them. Also the texts of the problem codes and
+// the slot names that the overlays and the tabs share (Ui.h).
 // BP_TESTS_EXCLUDE: ImGui + the plugin SDK; not built into tests/.
-// Diagnostics.cpp - the Diagnostics card that ends every settings tab: what each reader
-// sees and its problem text, the tree data in use against the game, the offsets in use and where
-// they came from, the last problems, "Update tree data", "Use bundled data", "Retry now" and "Copy
-// diagnostics". Also the texts of the problem codes and the slot names that the overlays and the tabs
-// share (Ui.h).
 #include <string>
 
 #include "SettingsCommon.h"
@@ -137,8 +134,7 @@ using I18n::TrId;
 
 std::string Num(long long n) { return std::to_string(n); }
 
-// One reader's row: its name, a state pill and one wrapped sentence (what it sees, or the problem
-// text: the cause and what to do).
+// One reader's row: its name, a state pill and one wrapped sentence (what it sees, or the problem text).
 enum class ReaderTone { Ok, Waiting, Problem };
 
 void ReaderRow(const char* name, ReaderTone tone, const std::string& detail) {
@@ -170,8 +166,8 @@ void ReadersTable(const GameView& v, bool gemcutOn) {
     // A reader that only waits for a character is no problem, whatever the game state says.
     const auto tone = [](bool notInGame) { return notInGame ? ReaderTone::Waiting : ReaderTone::Problem; };
 
-    // The passive tree panel. One whole sentence per state, never a shared "open" / "closed" word put
-    // into it: in French, Spanish or Portuguese the word agrees with the panel's noun.
+    // One whole sentence per state, never a shared "open" / "closed" word put into it: in French, Spanish or
+    // Portuguese the word agrees with the panel's noun.
     const TreeTable& t = *v.tree;
     if (t.found) {
         const std::string nodes = Num(static_cast<long long>(t.nodes.size()));
@@ -200,7 +196,6 @@ void ReadersTable(const GameView& v, bool gemcutOn) {
         ReaderRow(Tr("diag_part_character"), tone(c.problem == CharProblem::NotInGame), CharProblemText(c.problem));
     }
 
-    // The equipment slots.
     const GearState& g = *v.gear;
     if (g.found) {
         ReaderRow(Tr("diag_part_gear"), ReaderTone::Ok,
@@ -210,7 +205,6 @@ void ReadersTable(const GameView& v, bool gemcutOn) {
         ReaderRow(Tr("diag_part_gear"), tone(g.problem == GearProblem::NotInGame), GearProblemText(g.problem));
     }
 
-    // The character's skills and the Skills window.
     const SkillsState& k = *v.skills;
     if (k.skillsKnown) {
         // The gems are known; a Skills window that does not validate only loses the socket marks.
@@ -224,8 +218,8 @@ void ReadersTable(const GameView& v, bool gemcutOn) {
         ReaderRow(Tr("diag_part_skills"), tone(k.problem == SkillsProblem::NotInGame), SkillsProblemText(k.problem));
     }
 
-    // The support Gemcutting window: found once per game, open or closed; a problem while it is open
-    // (the selection or its gems) costs the card or the marks only.
+    // The support Gemcutting window stays found while it is closed; a problem while it is open (the
+    // selection or its gems) costs the card or the marks only.
     const GemcutState& gc = *v.gemcut;
     std::string text;
     ReaderTone gemcutTone = ReaderTone::Ok;
@@ -239,7 +233,6 @@ void ReadersTable(const GameView& v, bool gemcutOn) {
     ReaderRow(Tr("diag_part_gemcut"), gemcutTone, text);
 }
 
-// The tree data in use, what the game says about it, and the two buttons that change it.
 void TreeDataBlock(App& app, const GameView& v) {
     const TreeInfo& info = app.TreeStatus();
     sui::Caption(Tr("diag_tree_data"));
@@ -279,7 +272,6 @@ void TreeDataBlock(App& app, const GameView& v) {
     }
     sui::SameLineIfFits(PluginUi::ButtonWidth(bundledLabel), right);
     {
-        // Nothing to go back from while the bundled data is in use.
         const sui::Disabled disabled(busy || !downloaded);
         if (PluginUi::SubtleButton(bundledLabel)) bundled = true;
         PluginUi::Tip(Tr("diag_use_bundled_tip"));
@@ -292,13 +284,12 @@ void TreeDataBlock(App& app, const GameView& v) {
         sui::NoteLine(app.Note(JobKind::UpdateTree));
         sui::NoteLine(app.Note(JobKind::LoadData));
     }
-    // After the last read of `info`: both calls replace it.
+    // After the last read of `info`: both calls change it.
     if (update) app.UpdateTreeData();
     else if (bundled) app.UseBundledData();
 }
 
-// The private offsets: where the values came from, what the files complained about, and the table
-// itself behind a disclosure (it is long, and names and values are identifiers, not prose).
+// The table sits behind a disclosure: it is long, and names and values are identifiers, not prose.
 void OffsetsBlock(const App& app, bool openAll) {
     const OffsetsInfo& info = app.OffsetsInUse();
     const std::span<const OffsetField> fields = OffsetFields();
@@ -345,7 +336,6 @@ void DrawDiagnostics(App& app) {
     const std::shared_ptr<const GameView> view = app.View();
     const GameView& v = *view;
 
-    // The game as a whole, and the two actions on the card itself.
     const char* stateText = !app.HostCompatible() ? Tr("diag_game_incompatible")
                             : app.DemoMode()      ? Tr("diag_game_demo")
                             : v.status.inGame     ? Tr("diag_in_game")
@@ -371,7 +361,7 @@ void DrawDiagnostics(App& app) {
     ImGui::Spacing();
     OffsetsBlock(app, openAll);
 
-    // The last warnings and errors: log lines, English, as written to the host log.
+    // Log lines: English, as written to the host log.
     const std::vector<std::string>& problems = app.RecentProblems();
     if (!problems.empty()) {
         ImGui::Spacing();

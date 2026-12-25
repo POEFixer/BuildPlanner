@@ -1,34 +1,25 @@
-// BuildPlanner - the Gemcutting window overlay
+// OverlayGemcut.cpp - hints on the game's window for cutting a support gem (an Uncut Support Gem used): a card
+// beside the window with the build's supports for the skill selected in the window's left column (every skill of
+// the build that still lacks supports on "All Gems"), and a mark on every gem tile of the window's grid that the
+// build wants (core/GemcutMatch.h: plus = to add, arrow = another tier of a support to add, tick = socketed in the
+// selected skill).
 // BP_TESTS_EXCLUDE: ImGui + the plugin SDK; not built into tests/.
-// OverlayGemcut.cpp - hints on the game's window for cutting a support gem (an Uncut Support Gem
-// used): a card beside the window with the build's supports for the skill selected in the window's
-// left column (every skill of the build that still lacks supports on "All Gems"), and a mark on every
-// gem tile of the window's grid that the build wants (core/GemcutMatch.h: plus = to add, arrow =
-// another tier of a support to add, tick = socketed in the selected skill).
 //
 // The card, from App::Gemcut() and the window's rects of this frame (GemcutFrame):
-//   - beside the window's frame (its grid plus the frame's border; the window element is wider: it
-//     holds the header's side ornaments), level with the top of the frame: right of the frame when a
-//     card with text 8 em wide (up to 18) fits inside the client there; else left of the skill column;
-//     else the same two with text 6 em wide (a small client: the window stays clear, long chip names
-//     are cut); else inside the client at the frame's top right. A place that touches our "Build
-//     skills" window or the build item card is skipped; with no place left there is no card.
-//   - a tooltip of the game on it (a gem tile's, while one is hovered) leaves the card out for that
-//     frame; it never moves for one (the Skills overlay's rule).
-//   - the game's own "Show Build Plan" button hidden (no build plan in the game): one closing hint
-//     that the game can filter the window by the build itself.
-//   - "All Gems" lists as many skills as fit the client's height, then "Skills not shown: n", the
-//     skills that are complete and those of the build the character does not have (counts). "Every
-//     support of the build is socketed" only when no skill of the build is missing; a character with
-//     none of them gets its own sentence. A card still taller than the client loses the hint, and one
-//     that does not fit even then is not drawn. Each text width is fitted once per frame, the rows by
-//     halving (a card grows with the skills it lists).
-//   Its box goes to theme::GemcutCardBox().
-// The tile marks: in the tile's top LEFT corner (the game draws its own "!" at the top right of a gem
-// that is socketed already or cannot be cut yet), only on tiles the game shows (GemcutFrame: the
-// tile's and its row's visible bits), clipped to the grid's scroll view, never under a tooltip of the
-// game, the card, our window or the build item card. A tile to add also gets a thin outline in the
-// mark's colour, so it reads among the hundreds of "All Gems".
+//   - its place: see DrawGemcut. One that touches our "Build skills" window or the build item card is skipped;
+//     with no place left there is no card.
+//   - a tooltip of the game on it (a gem tile's, while one is hovered) leaves the card out for that frame; it never
+//     moves for one (the Skills overlay's rule).
+//   - the game's own "Show Build Plan" button hidden (no build plan in the game): one closing hint that the game can
+//     filter the window by the build itself.
+//   - "All Gems" lists as many skills as fit the client's height, then "Skills not shown: n", the complete skills
+//     and those the character does not have (counts). "Every support of the build is socketed" only when no skill of
+//     the build is missing; a character with none of them gets its own sentence. A card still taller than the client
+//     loses the hint, and one that does not fit even then is not drawn.
+// The tile marks: in the tile's top LEFT corner (the game draws its own "!" at the top right of a gem that is
+// socketed already or cannot be cut yet), only on tiles the game shows (GemcutFrame: the tile's and its row's
+// visible bits), clipped to the grid's scroll view, never under a tooltip of the game or a box of ours. A tile to
+// add also gets a thin outline in the mark's colour, so it reads among the hundreds of "All Gems".
 #include "Theme.h"
 #include "Ui.h"
 
@@ -72,11 +63,10 @@ void AddChips(Card& card, const GroupAdvice& group, const std::vector<GemcutChip
         }
 }
 
-// The card's rows; `maxRows` (All Gems) = the most skills listed, the rest counted in one line.
-// Layout (the "Build skills" window's): a skill's name led by its colour dot, and what belongs to it
-// (its chips, the lines about it) indented to where the name starts; the skills of a list a little
-// apart; the lines with a mark (a tick) at the dot's place. A narrow card (`indent` false) keeps the
-// indent's width for the chip names.
+// `maxRows` (All Gems) = the most skills listed, the rest counted in one line.
+// Layout (the "Build skills" window's): a skill's name led by its colour dot, what belongs to it indented to where
+// the name starts, the lines with a mark at the dot's place. A narrow card (`indent` false) keeps the indent's
+// width for the chip names.
 void BuildCard(Card& card, const GemcutAdvice& a, const SkillAdvice& skills, bool hint, bool indent, size_t maxRows) {
     const float skillGap = 0.3f;   // em between two skills of the All Gems list
     switch (a.card) {
@@ -98,7 +88,7 @@ void BuildCard(Card& card, const GemcutAdvice& a, const SkillAdvice& skills, boo
     case GemcutCard::NotInBuild:
         card.Caption(I18n::Tr("gc_caption_skill"));
         if (!a.name.empty()) {
-            card.DotLine(a.name, theme::GemColor(a.color));
+            card.DotLine(theme::GemLabel(a.name), theme::GemColor(a.color));
             card.Indent(indent);
         }
         card.Small(I18n::Tr("ov_skills_not_in_build"));
@@ -152,7 +142,7 @@ void BuildCard(Card& card, const GemcutAdvice& a, const SkillAdvice& skills, boo
     }
 }
 
-// Where the card goes this frame and how wide its text may be; ok == false: nowhere.
+// Where the card goes this frame; ok == false: nowhere.
 struct Placed {
     bool ok = false;
     ImVec2 pos, size;
@@ -178,10 +168,10 @@ void DrawGemcut(App& app) {
     const float fullText = em * 18.0f, leastText = em * 8.0f, narrowText = em * 6.0f;
     const float maxHeight = f.clientH - margin * 2.0f;
 
-    // The frame the player sees: the grid plus the border between it and the skill column (the window
-    // element is wider than that by the header's ornaments). Its left: the skill column's. The frame's
-    // outer ornament reaches about 1.6 borders beyond the grid on the right (the 1.0 client at 800x600
-    // and 1904x993: the game scales both with the client), so the card keeps `gap` clear of it.
+    // The frame the player sees: the grid plus the border between it and the skill column (the window element is
+    // wider than that by the header's ornaments). Its left: the skill column's. Its outer ornament reaches about 1.6
+    // borders beyond the grid on the right (the 1.0 client at 800x600 and 1904x993: the game scales both with the
+    // client).
     const float border = (gf.column.ok && gf.column.Right() <= gf.clip.x + 0.5f && gf.clip.x - gf.column.Right() <= em * 2.0f)
                              ? std::max(0.0f, gf.clip.x - gf.column.Right())
                              : PluginUi::SnapPx(em * 0.5f);
@@ -189,7 +179,6 @@ void DrawGemcut(App& app) {
     const float frameLeft = gf.column.ok ? std::min(gf.column.x, gf.clip.x - border) : gf.clip.x - border;
     const float top = gf.column.ok ? std::min(gf.column.y, gf.clip.y) : gf.clip.y;
 
-    // What nothing here may touch: the game's tooltips; our own window and the build item card.
     const theme::Avoid tips = theme::GameTooltips(f.pose, f.gearFrame, f.skillsFrame, gf);
     theme::Avoid own;
     own.Add(theme::SkillsWindowBox());
@@ -197,11 +186,10 @@ void DrawGemcut(App& app) {
 
     const SkillAdvice& skills = app.GemcutSkills();
     const bool hint = !state.planButtonShown;
-    // A card for a text width, shortened to the client's height: All Gems drops skills from the end,
-    // then the hint goes; false = not even that fits (no card: nothing is drawn past the client). The
-    // placements below ask some widths twice: each is fitted once. All the rows first; else the most
-    // that fit, by halving (below all of them the "Skills not shown" line is always there, so the card
-    // grows with every row).
+    // Shortens a card of one text width to the client's height: All Gems drops skills from the end, then the hint
+    // goes; false = not even that fits. All the rows first, else the most that fit, by halving (below all of them
+    // the "Skills not shown" line is always there, so the card grows with every row). The placements below ask some
+    // widths twice: each is fitted once.
     struct Fit {
         float width = 0.0f;
         bool ok = false, withHint = false;
@@ -266,9 +254,9 @@ void DrawGemcut(App& app) {
         const ImVec2 pos = theme::ClampToClient(ImVec2(edge - size.x, top), size, f.clientW, f.clientH);
         if (pos.x + size.x <= frameLeft && !own.Hits(pos, size)) placed = {true, pos, size};
     };
-    // 1. Right of the frame, 2. left of the skill column, each with room for a comfortable text width;
-    // 3. the same with a narrow one (a small client: long chip names are cut, the window stays clear);
-    // 4. inside the client at the frame's top right, on the window (a font too large for the client).
+    // 1. Right of the frame, 2. left of the skill column, each with room for a comfortable text width; 3. the same
+    // with a narrow one (a small client: long chip names are cut, the window stays clear); 4. inside the client at
+    // the frame's top right, on the window (a font too large for the client).
     right(leastText);
     if (!placed.ok) leftOfColumn(leastText);
     if (!placed.ok) right(narrowText);
@@ -278,11 +266,10 @@ void DrawGemcut(App& app) {
         const ImVec2 pos = theme::ClampToClient(ImVec2(frameRight + gap, top), size, f.clientW, f.clientH);
         if (!own.Hits(pos, size)) placed = {true, pos, size};
     }
-    // A tooltip of the game on its place: no card this frame (it does not jump around the tooltip).
+    // A tooltip of the game on its place: no card this frame.
     if (placed.ok && tips.Hits(placed.pos, placed.size)) placed.ok = false;
     if (placed.ok) theme::GemcutCardBox() = Rect{placed.pos.x, placed.pos.y, placed.size.x, placed.size.y, true};
 
-    // The marks, under nothing of ours or the game's, inside the grid's scroll view.
     if (state.tilesKnown && advice.tilesSerial == state.tilesSerial && gf.tiles.size() == advice.tiles.size()) {
         theme::Avoid avoid = tips;
         avoid.Add(theme::GemcutCardBox());

@@ -1,32 +1,32 @@
 #pragma once
-// BuildPlanner - the state owner. The public API and the view structs below are what the settings
-// tabs and the overlays (src/ui) code against.
+// App.h - the plugin's state owner: settings, the build store, tree and gem data, the selection, the
+// plan, what the watcher saw of the game, and the per-frame data of the overlays. The settings tabs and the
+// overlays (src/ui) code against the accessors and the view structs below.
 // BP_TESTS_EXCLUDE: includes the plugin SDK; not built into tests/.
-// App.h - the plugin's state owner: settings, the build store, tree and gem data, the
-// selection, the plan, what the watcher saw of the game, and the per-frame data of the overlays.
 //
 // THREADS (CLAUDE.md "Threads"). Three threads touch an App:
-//   RENDER thread   the host's DrawUI / DrawSettings / SaveSettings / OnEnable / OnDisable. EVERY
-//                   public method of App is render-thread only, except WantsOverlay(). Both DrawUI
-//                   and DrawSettings start with Pump(). The two run in DIFFERENT ImGui contexts
-//                   (separate menu window): never keep an ImGui id, window pointer or frame count
-//                   across them.
-//   WATCHER thread  owned by App: discovery and slow reads through the five readers. It publishes
-//                   one immutable GameView (shared_ptr<const>), swapped under a mutex. Period: 16 ms
-//                   while one of our panels is open, 100 ms otherwise in game, 1 s out of game.
-//   JOB thread      owned by App: one job at a time (data load, import, tree update, .build file),
-//                   cancellable. A job works on COPIES and its result is applied in Pump().
-//   Both threads are stopped and joined in Stop() (OnDisable and the destructor): hot reload unloads
-//   the DLL, so no thread may outlive the App.
+//   RENDER thread   the host's DrawUI / DrawSettings / SaveSettings / OnEnable / OnDisable. EVERY public
+//                   method of App is render-thread only, except WantsOverlay(). Both DrawUI and
+//                   DrawSettings start with Pump(). The two run in DIFFERENT ImGui contexts (separate
+//                   menu window): never keep an ImGui id, window pointer or frame count across them.
+//   WATCHER thread  owned by App: discovery and slow reads through the five readers. It publishes one
+//                   immutable GameView (shared_ptr<const>), swapped under a mutex. Period: 16 ms while a
+//                   build is followed and a panel with hints is open (core/Settings.h PanelHints), 100 ms
+//                   otherwise in game, 1 s out of game.
+//   JOB thread      owned by App: one job at a time (JobKind), cancellable. A job works on COPIES and its
+//                   result is applied in Pump(). Between jobs it writes settings.json and builds.json, from
+//                   copies too.
+//   Stop() (OnDisable and the destructor) stops and joins both: hot reload unloads the DLL, so no thread
+//   may outlive the App.
 //
-// LIVE STATE (a hard rule): the in-memory store, selection and plan are the only live state.
-// An import becomes visible on the very next Pump(): the store is updated, the build selected, the
-// plan rebuilt. Files are write-behind copies (saved 1 s after the last change and in Stop()).
+// LIVE STATE (a hard rule): the in-memory store, selection and plan are the only live state. An import is
+// visible on the very next Pump(): the store is updated, the build selected, the plan rebuilt; nothing is
+// reloaded from disk. Files are write-behind copies (saved 1 s after the last change, and at once in
+// SaveNow() and Stop()).
 //
-// POINTER VALIDITY: references and raw pointers returned by the accessors below (Active().build,
-// Plan(), Frame(), ...) are valid until the next Pump() or the next mutating call (SelectBuild,
-// DeleteBuild, StartImport result, ...), whichever comes first. UI code reads them within one draw
-// call and never stores them.
+// POINTER VALIDITY: references and raw pointers returned by the accessors below (Active().build, Plan(),
+// Frame(), ...) are valid until the next Pump() or the next mutating call (SelectBuild, DeleteBuild, ...),
+// whichever comes first. UI code reads them within one draw call and never stores them.
 #include <atomic>
 #include <cstdint>
 #include <filesystem>
@@ -57,13 +57,11 @@
 
 namespace bp {
 
-// ---------------------------------------------------------------------------------------------
-// Published view structs (what the overlays and the settings tabs read)
-// ---------------------------------------------------------------------------------------------
+// ---- Published view structs (what the overlays and the settings tabs read) ----
 
 enum class JobKind : uint8_t {
     None = 0,
-    LoadData,          // tree.json + gems.json at start (and after "Use bundled data")
+    LoadData,          // the files of data/ at start (and after "Use bundled data")
     Import,            // a pasted code / link
     UpdateTree,        // "Update tree data": download the newest tree.json
     WriteBuildFile,    // the game's own Build Planner file
@@ -71,8 +69,8 @@ enum class JobKind : uint8_t {
 };
 inline constexpr size_t kJobKindCount = 6;
 
-// What the UI shows about the last job of a kind. The text is already in the program language (made
-// on the render thread when the job ended); it names the cause and what to do.
+// What the UI shows about the last job of a kind. The text is in the program language (made on the render
+// thread); it names the cause and what to do.
 struct JobNote {
     enum class Tone : uint8_t { None = 0, Busy, Ok, Error };
     Tone tone = Tone::None;
@@ -80,7 +78,6 @@ struct JobNote {
     std::string detail;        // English, for the Diagnostics card and the log ("" none)
 };
 
-// The tree data in use.
 struct TreeInfo {
     bool loading = false;      // a LoadData / UpdateTree job is running
     bool loaded = false;
@@ -88,7 +85,7 @@ struct TreeInfo {
     std::string treeVersion;   // PassiveTree::treeVersion ("0_5")
     std::string source, commit;
     int nodes = 0;
-    int64_t fileTime = 0;      // unix seconds of the downloaded file, 0 = n/a
+    int64_t fileTime = 0;      // unix seconds of the downloaded file, 0 = bundled or unknown
     std::string error;         // the last load problem (English), "" none
 };
 
@@ -103,7 +100,6 @@ struct GameView {
     std::shared_ptr<const GemcutState> gemcut;    // never null; gemcut->open = the support Gemcutting window is open
     PlayerInfo player;                            // refreshed about once a second
     uint64_t serial = 0;                          // a new value for every published view
-    int64_t publishedMs = 0;                      // steady clock, milliseconds
 };
 
 // The selection in effect, resolved (Loadouts.h). Rebuilt in Pump() when its inputs change.
@@ -131,8 +127,8 @@ struct ActiveView {
     }
 };
 
-// The plan and what the overlay and the Passives tab derive from it; rebuilt together in Pump()
-// when the build, the stage, the tiers setting, the tree data or the character's passives change.
+// The plan and what the overlay and the Passives tab derive from it; rebuilt together in Pump() when the
+// build, the stage, a setting, the tree data or what is known of the character changes.
 struct PlanView {
     bool valid = false;               // a build, a tree of it and the tree data are there
     Plan plan;
@@ -141,28 +137,28 @@ struct PlanView {
                                       // every build node is Missing)
     std::string className;            // whose start anchors the plan (ClassInfo::name)
     std::string ascendancy;           // the ascendancy ordered (AscendancyInfo::nodesName), "" none
-    // Its display name. Two ascendancies can share their nodes (Lich / Abyssal Lich): the build's
-    // name when the build's ascendancy has that nodesName, else the first ascendancy that has it.
-    // className + ascendancyName are what Node::NameFor / StatsFor take (a Witch, Druid or Huntress
-    // sees other passives on kNodeSwitchable nodes).
+    // Its display name. Two ascendancies can share their nodes (Lich / Abyssal Lich): the build's name
+    // when the build's ascendancy has that nodesName, else the first ascendancy that has it.
+    // className + ascendancyName are what Node::NameFor / StatsFor take: classes and ascendancies that
+    // share nodes see different passives on the kNodeSwitchable ones.
     std::string ascendancyName;
     // The character's class is not the build's, or its ascendancy has other NODES than the build's
     // (compared by nodesName: an Abyssal Lich character on an Abyssal Lich build reads as Lich in
     // the game's data and must not differ).
     bool classDiffers = false;
-    bool treeOlder = false;           // the stage's treeVersion is older than the tree data
-    uint64_t serial = 0;              // moves on every rebuild
+    bool treeOlder = false;           // the stage's treeVersion is older than the tree data, or it names
+                                      // passives the game no longer has (Plan::removedTarget)
 };
 
 // Everything the overlays need for ONE frame. Filled by ReadOverlayFrame() (DrawUI only).
 struct OverlayFrame {
     bool inGame = false;
-    // The host's overlay runs this frame (ctx->Game.IsOverlayMode()): DrawUI draws over the GAME.
-    // While it is false the host calls DrawUI inside the menu window, where game client pixels mean
-    // nothing: the three draw-list overlays (tree, gear, Skills panel) draw NOTHING then, and
-    // ReadOverlayFrame reads nothing of the game. WantsOverlay() asks the host for the overlay, but
-    // it lags the watcher by one tick, so a panel can be open for a frame or two before the overlay
-    // runs. (The "Build skills" info window does not depend on it: the host places that window.)
+    // The host's overlay runs this frame (ctx->Game.IsOverlayMode()): DrawUI draws over the GAME. While
+    // it is false the host calls DrawUI inside the menu window, where game client pixels mean nothing:
+    // the four draw-list overlays (tree, gear, Skills panel, Gemcutting window) draw NOTHING then, and
+    // ReadOverlayFrame reads nothing of the game. WantsOverlay() asks the host for the overlay but lags
+    // the watcher by one tick, so a panel can be open for a frame or two before the overlay runs. (The
+    // "Build skills" info window does not depend on it: the host places that window.)
     bool overlayActive = false;
     bool menuVisible = false;         // the program's menu is shown in this overlay: draw on the
                                       // BACKGROUND draw list then, else on the foreground one
@@ -170,12 +166,10 @@ struct OverlayFrame {
     Vec2 mouse;                       // cursor in client pixels (GetCursorPos + ScreenToClient)
     bool mouseValid = false;          // false = unknown or outside the client: no hover
 
-    // Passive tree. Fail closed: rings, numbers, lines, badges, the summary and the
-    // tooltip are drawn only when DrawTree() says so, which needs the table, the pose AND a valid
-    // CharState. Without the character's passives every build node would read as Missing: green rings
-    // and step numbers on points the player already has. When the tree is open and DrawTree() is
-    // false, the overlay draws ONE warning line (TreeWarning(): the cause and what to do) and nothing
-    // else.
+    // Passive tree: draw when DrawTree(), which needs the table, the pose AND a valid CharState (fail
+    // closed: without the character's passives every build node would read as Missing, green rings and
+    // step numbers on points the player already has). When the tree is open and DrawTree() is false, the
+    // overlay draws ONE warning line (TreeWarning(): the cause and what to do) and nothing else.
     // Node indices: Plan() indexes App::Tree()->nodes, TreeTable::uiOfNode indexes table->tree->nodes.
     // ReadOverlayFrame leaves pose.ok false unless both are the SAME tree object (they differ for a
     // moment after "Update tree data"), so with pose.ok the two index spaces are one.
@@ -189,26 +183,23 @@ struct OverlayFrame {
     std::shared_ptr<const GearState> gear;          // never null
     GearFrame gearFrame;
 
-    // Skills panel: draw when DrawSkills(). Socket marks only on blocks with
-    // SkillBlockUi::socketsAgree.
+    // Skills panel: draw when DrawSkills(). Socket marks only on blocks with SkillBlockUi::socketsAgree.
     bool skillsOpen = false;
     std::shared_ptr<const SkillsState> skills;      // never null
     SkillsFrame skillsFrame;
 
-    // The support Gemcutting window: draw when DrawGemcut(). Read only while the hints on it are on
+    // The support Gemcutting window: draw when DrawGemcut(). Read only while its hints are on
     // (Settings::showGemcut) and App::Gemcut() has a card. gemcutFrame.ok also says that the window is
-    // still open and still has the selection the advice was made for; its tiles are parallel to
-    // App::Gemcut().wantedTiles when the advice's tilesSerial is gemcut->tilesSerial (else none were
-    // asked for).
+    // still open with the selection the advice was made for; its tiles are parallel to
+    // App::Gemcut().wantedTiles when the advice's tilesSerial is gemcut->tilesSerial, else empty.
     bool gemcutOpen = false;
     std::shared_ptr<const GemcutState> gemcut;      // never null
     GemcutFrame gemcutFrame;
 
     bool DrawTree() const { return overlayActive && treeOpen && table->found && pose.ok && character->valid; }
-    // The tree is open over the game but DrawTree() is false: which of the two problem texts to show
-    // (Ui.h TreeProblemText / CharProblemText). 0 = no warning (the tree is closed, the overlay does
-    // not run, the pose is not readable for a frame, or everything is fine), 1 = the table's problem,
-    // 2 = the character's problem.
+    // Which of the two problem texts to show while the tree is open over the game but DrawTree() is false
+    // (Ui.h): 1 = the table's (TreeProblemText), 2 = the character's (CharProblemText), 0 = none (all is
+    // well, the tree is closed, the overlay does not run, or the pose is not readable for a frame).
     int TreeWarning() const {
         if (!overlayActive || !treeOpen || DrawTree()) return 0;
         if (!table->found) return 1;
@@ -220,9 +211,7 @@ struct OverlayFrame {
     bool DrawGemcut() const { return overlayActive && gemcutOpen && gemcutFrame.ok; }
 };
 
-// ---------------------------------------------------------------------------------------------
-// The App
-// ---------------------------------------------------------------------------------------------
+// ---- The App ----
 
 class App {
 public:
@@ -232,46 +221,43 @@ public:
     App& operator=(const App&) = delete;
 
     // ---- lifecycle (Plugin.cpp forwards) ----
-    // OnEnable: loads offsets, settings and builds, starts both threads, posts the LoadData job.
-    // `ctx` outlives the App. `hostCompatible` false: nothing reads the game; the settings page
-    // still works. Calling Start twice without Stop is a no-op.
+    // OnEnable: loads offsets, settings and builds, starts the job thread and (when there is a game to
+    // read) the watcher, posts the LoadData job. `ctx` outlives the App. `hostCompatible` false: nothing
+    // reads the game; the settings page still works. A second Start without Stop is a no-op.
     void Start(const PluginSDK::Context* ctx, const std::filesystem::path& pluginDir, bool hostCompatible);
-    // OnDisable: cancels the running job, stops and joins both threads, flushes unsaved files.
-    // Idempotent; never throws.
+    // OnDisable: cancels the running job, stops and joins both threads, applies what a job had finished
+    // (its file is on the disk already), writes unsaved files. Idempotent; never throws.
     void Stop();
-    bool Started() const { return m_started; }
-    // The start of DrawUI and DrawSettings: drains finished jobs (an import is applied HERE), takes
-    // the watcher's newest GameView, resolves the selection, rebuilds the plan and the gear / skill
-    // advice when their inputs changed, saves files whose debounce elapsed. Cheap and idempotent:
-    // calling it twice in one frame does no extra work.
-    void Pump();
-    // DrawUI only, after Pump(): the exact per-frame reads (the tree pose, the visible bits of the
-    // inventory and Skills panels, the slot and socket rects, the cursor). The ONLY game reads on the
-    // render thread. A panel this frame reads as hidden counts as closed (treeOpen / inventoryOpen /
-    // skillsOpen false), whatever the watcher's view still says.
+    // The start of DrawUI and DrawSettings: drains finished jobs (an import is applied HERE), takes the
+    // watcher's newest GameView, resolves the selection, rebuilds the plan and the gear / skill / gemcutting
+    // advice when their inputs changed, has files whose debounce elapsed saved. Cheap: a second call in one
+    // frame does no extra work. `typing`: the player types into a text field of POEFixer (Plugin.cpp
+    // Typing), so a key that is down is no hotkey.
+    void Pump(bool typing);
+    // DrawUI only, after Pump(): the exact per-frame reads (the tree pose; the visible bits and rects of the
+    // inventory, the Skills panel and the Gemcutting window; the cursor). The ONLY game reads on the render
+    // thread. A panel this frame reads as hidden counts as closed (treeOpen / inventoryOpen / skillsOpen /
+    // gemcutOpen false), whatever the watcher's view still says.
     void ReadOverlayFrame();
-    // SaveSettings: writes settings.json and builds.json now when they have unsaved changes.
+    // SaveSettings: settings.json and builds.json are up to date when it returns (it waits for a save
+    // the job thread is making, then writes here what has changed since).
     void SaveNow();
-    // The writer's error (English) of the last attempt to save settings.json / builds.json, "" while
-    // the last save worked. A failed save is tried again every kSaveRetryMs (core/Settings.h
-    // WriteBehind), so nothing the user did is dropped while the plugin runs; the page shows the line.
+    // The writer's error (English) of the last attempt to save settings.json / builds.json, "" while the
+    // last save worked; a failed save is tried again (core/Settings.h WriteBehind). The page shows it.
     const std::string& SettingsSaveError() const { return m_settingsFile.Error(); }
     const std::string& StoreSaveError() const { return m_storeFile.Error(); }
-    // ANY thread (the host polls it): a build is selected and one of our panels is open or the
-    // skills window is to be shown.
+    // ANY thread (the host polls it): a build is selected and a panel with hints is open (PanelHints) or
+    // the skills window is to be shown.
     bool WantsOverlay() const { return m_wantsOverlay.load(std::memory_order_relaxed); }
 
     // ---- host ----
     const PluginSDK::Context* Ctx() const { return m_ctx; }       // nullptr before Start
     bool HostCompatible() const { return m_hostCompatible; }
-    const std::filesystem::path& PluginDir() const { return m_pluginDir; }
-    const std::filesystem::path& DataDir() const { return m_dataDir; }       // <plugin>/data
-    const std::filesystem::path& ConfigDir() const { return m_configDir; }   // <plugin>/config
 
     // ---- settings ----
     const Settings& Config() const { return m_settings; }
-    // Edit through the reference, then call ConfigChanged() once (it schedules the save and applies
-    // what other threads depend on).
+    // Edit through the reference, then call ConfigChanged() once: it schedules the save and has the next
+    // Pump() rebuild what depends on the settings.
     Settings& EditConfig() { return m_settings; }
     void ConfigChanged();
     void ResetDisplay();                       // ResetDisplaySettings + ConfigChanged
@@ -288,20 +274,24 @@ public:
     const ActiveView& Active() const { return m_active; }
 
     // ---- jobs ----
-    // Imports pasted text on the job thread (PobImport.h). Refused (false) while another job runs.
-    // On success the build is stored, selected and its hints show on the next frame.
+    // Imports pasted text on the job thread (PobImport.h). False while another job runs, and for a text
+    // that is too long (Note() says so). On success the build is stored, selected and its hints show on
+    // the next frame.
     bool StartImport(std::string text);
+    // The same, but while another job runs the text waits for it: the Pump() that finds the job thread free
+    // imports it. One text waits at most, a newer one takes its place. false = not taken.
+    bool ImportWhenFree(std::string text);
+    bool ImportWaiting() const { return m_importWaiting; }
+    void DropWaitingImport();
     void CancelJob();                          // asks the running job to stop
     bool JobRunning() const { return m_job != JobKind::None; }
     JobKind RunningJob() const { return m_job; }
     const JobNote& Note(JobKind kind) const { return m_notes[static_cast<size_t>(kind)]; }
-    const std::string& LastImportedId() const { return m_lastImportedId; }
 
     // ---- data ----
     std::shared_ptr<const PassiveTree> Tree() const { return m_tree; }   // null until loaded
-    std::shared_ptr<const GemData> Gems() const { return m_gems; }       // null until loaded
     const TreeInfo& TreeStatus() const { return m_treeInfo; }
-    bool UpdateTreeData();                     // posts UpdateTree; false while another job runs
+    bool UpdateTreeData();                     // posts UpdateTree; false while another job runs or in a demo
     bool UseBundledData();                     // deletes the downloaded copy, reloads the bundled file
 
     // ---- the game's own Build Planner ----
@@ -314,19 +304,15 @@ public:
     const PlanView& Plan() const { return m_plan; }
     const GearAdvice& Gear() const { return m_gearAdvice; }              // also out of game (Unknown marks)
     const SkillAdvice& Skills() const { return m_skillAdvice; }
-    // The card and the tile marks on the support Gemcutting window (core/GemcutMatch.h), for the
-    // selection of View()->gemcut; rebuilt in Pump() when the selection, the column's tabs, the tile
-    // index or the skill advice change. Card None without a build or with the hints off. Its group and
-    // row indices point into GemcutSkills() (granted skills included whatever the Skills tab's setting),
-    // never into Skills().
+    // The card and the tile marks on the support Gemcutting window (core/GemcutMatch.h), for the selection
+    // of View()->gemcut. Card None without a build or with the hints off. Its group and row indices point
+    // into GemcutSkills() (granted skills included whatever the Skills tab's setting), never into Skills().
     const GemcutAdvice& Gemcut() const { return m_gemcutAdvice; }
     const SkillAdvice& GemcutSkills() const { return m_gemcutSkills; }
     const OverlayFrame& Frame() const { return m_frame; }
 
     // ---- the "Build skills" window ----
-    // Should DrawSkillsWindow show the window this frame: the mode (always / with the Skills panel /
-    // never = only when the user opens it), flipped by the hotkey, the button or CloseSkillsWindow
-    // until the mode's own answer changes (core/Settings.h SkillsWindowState). Never without a build.
+    // Should DrawSkillsWindow show the window this frame (core/Settings.h SkillsWindowState).
     bool SkillsWindowShown() const { return m_skillsWindow.Shown(); }
     void ToggleSkillsWindow();                 // the Display tab's button (the hotkey is polled in Pump)
     void CloseSkillsWindow();                  // the user closed it through the window's own menu
@@ -340,32 +326,33 @@ public:
     void KickReaders();                        // "Retry now": every reader rediscovers on its next tick
     std::string DiagnosticsText() const;       // "Copy diagnostics": English, multi-line
 
-    // ---- demo mode (CLAUDE.md "Demo mode") ----
+    // ---- demo mode (CLAUDE.md "Demo mode", which has the keys) ----
     // true while <plugin>/config/demo.json drives the App: the game is a capture (or nothing), the
     // overlay counts as running and the cursor comes from the file. Never on in normal use.
     bool DemoMode() const { return m_demo; }
-    // Preview aids of demo.json, for tools/plugin_ui_preview (it renders only the selected tab and
-    // keeps the mouse off): "tab" = the settings tab to select ("builds" | "passives" | "gear" |
-    // "skills" | "display"; "" = the user's), "open" = draw every expandable part opened,
-    // "window" = show the "Build skills" window whatever its mode says (a preview has no hotkey).
+    // Preview aids of demo.json, for tools/plugin_ui_preview (it renders only the selected tab and keeps
+    // the mouse off): "tab" = the settings tab to select ("" = the user's), "open" = draw every expandable
+    // part opened. (Its "window" shows the "Build skills" window: a preview has no hotkey.)
     const std::string& DemoTab() const { return m_demoTab; }
     bool DemoOpenAll() const { return m_demoOpenAll; }
 
 private:
     struct Shared;                             // App.cpp: what the threads share (mutex-protected)
     struct JobResult;                          // App.cpp
+    struct SaveJob;                            // App.cpp
     void WatcherMain();
     void JobMain();
     bool PostJob(JobKind kind, std::function<JobResult()> job);
     void PostLoadData(bool removeDownloaded);
     void DrainResults();
+    void StartWaitingImport();
     void ApplyResult(JobResult& r);
     void ApplyLoadData(JobResult& r);
     void ApplyImport(JobResult& r);
     void ApplyUpdateTree(JobResult& r);
     void ApplyBuildFile(JobResult& r);
     void PublishTree();
-    void PollSkillsWindow();
+    void PollSkillsWindow(bool typing);
     void KeepBuildFileUpdated();
     bool PostWriteBuildFile(bool automatic);
     std::string BuildFileKey() const;
@@ -378,6 +365,10 @@ private:
     void RebuildGemcut();
     void UpdateWantsOverlay();
     void FlushSaves(bool force);
+    void PostSave(bool settings, bool store);
+    void ApplySave();
+    void EndSave();
+    void NoteSave(WriteBehind& file, const char* name, bool saved, std::string error);
     void StoreChanged();
     void InvalidateDerived();                  // m_active may dangle: resolve and rebuild everything now
 
@@ -385,16 +376,18 @@ private:
     bool m_hostCompatible = false;
     bool m_started = false;
     bool m_readsGame = false;                  // the watcher runs: a compatible host, or a demo capture
-    std::filesystem::path m_pluginDir, m_dataDir, m_configDir;
+    std::filesystem::path m_pluginDir, m_dataDir, m_configDir;   // <plugin>, <plugin>/data, <plugin>/config
 
     Settings m_settings;
+    bool m_settingsUnusable = false;           // the settings.json of the start could not be used: the next save moves it aside
     BuildStore m_store;
     OffsetsInfo m_offsets;
     std::shared_ptr<const PassiveTree> m_tree;
-    std::shared_ptr<const GemData> m_gems;
+    std::shared_ptr<const GemData> m_gems;     // null until loaded
     TreeInfo m_treeInfo;
 
     ActiveView m_active;
+    StageMemory m_stageMemory;                 // the character's stage through loading screens
     PlanView m_plan;
     GearAdvice m_gearAdvice;
     SkillAdvice m_skillAdvice;
@@ -407,6 +400,7 @@ private:
         GemcutSelection selection = GemcutSelection::None;
         uint64_t entity = 0;
         std::string gemId;
+        std::string name;                      // the game's name of the selection: it can come a moment later
         uint64_t tabsSerial = 0;
         uint64_t tilesSerial = 0;
         bool tilesKnown = false;
@@ -418,18 +412,19 @@ private:
     JobKind m_job = JobKind::None;
     JobNote m_notes[kJobKindCount];
     std::string m_lastImportedId;
+    bool m_importWaiting = false;              // ImportWhenFree: m_waitingImport is to be imported
+    std::string m_waitingImport;
     std::vector<std::string> m_problems;
 
-    SkillsWindowState m_skillsWindow;          // shown or not: the mode, the hotkey, the button, the close
-    bool m_hotkeyWasDown = false;
+    SkillsWindowState m_skillsWindow;
+    HotkeyEdge m_hotkey;                       // of m_skillsWindow
 
-    // "Keep it updated": what the .build file was last written (or tried) from, and
-    // when the wanted content last changed (the write waits for it to settle).
+    // "Keep it updated": what the .build file was last written (or tried) from, and when the wanted content
+    // last changed (the write waits for it to settle).
     std::string m_buildFileKey, m_buildFileWanted;
     int64_t m_buildFileWantedMs = 0;
-    uint64_t m_buildFileSeen = 0;              // what the last look was made from (no text is built per frame)
+    uint64_t m_buildFileSeen = 0;              // a hash of what the last look was made from (no text is built per frame)
 
-    // Demo mode (demo.json).
     bool m_demo = false, m_demoOpenAll = false, m_demoMouseSet = false, m_demoWindow = false;
     Vec2 m_demoMouse;
     std::string m_demoTab;
@@ -437,11 +432,12 @@ private:
 
     uint64_t m_storeRev = 1;                   // moves on every store / selection change
     uint64_t m_derivedKey[4] = {};             // what the derived views were built from
-    WriteBehind m_settingsFile, m_storeFile;   // settings.json, builds.json: debounce, retry, last error
+    WriteBehind m_settingsFile, m_storeFile;   // settings.json, builds.json
+    bool m_savePosted = false;                 // the job thread has a SaveJob whose outcome was not applied yet
     int64_t m_lastPumpMs = 0;
 
     std::atomic<bool> m_wantsOverlay{false};
-    // HostGame, or the capture of the demo mode; shared by the render and the watcher thread.
+    // HostGame, or the capture of the demo mode; the render and the watcher thread both read through it.
     std::unique_ptr<IGame> m_game;
     std::unique_ptr<Shared> m_shared;          // threads, queues, the published view
 };

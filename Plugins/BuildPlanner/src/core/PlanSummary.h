@@ -1,10 +1,6 @@
 #pragma once
-// BuildPlanner - the plan's objective rows
 // PlanSummary.h - the objective rows of a plan and the "next objective" that the overlay's summary
-// box and the Passives tab name. Pure and header-only (no SDK, no ImGui). A port of POE1
-// PassiveTreePlanner's PlanSummary.h.
-//
-// Threads: value types and a pure function; safe anywhere.
+// box and the Passives tab name. Pure and header-only (no SDK, no ImGui); safe on any thread.
 #include <cstdint>
 #include <vector>
 

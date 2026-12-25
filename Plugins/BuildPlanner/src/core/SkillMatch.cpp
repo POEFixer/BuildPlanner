@@ -2,18 +2,13 @@
 // SkillMatch.cpp - see SkillMatch.h.
 //
 // Decisions the header leaves open:
-//  - BuildSkillGroup::mainActive indexes the group's non-support gems (Types.h). When that gem is
-//    disabled or the index is out of range, the first ENABLED non-support gem is the main skill; a
-//    group whose non-support gems are all disabled is left out (Path of Building skips it too).
-//  - Gem ids are compared with "Metadata/Items/Gem/" read as "Metadata/Items/Gems/" (GemData.h's
-//    NormalizeGemId rule, applied here directly) and otherwise byte for byte.
-//  - InBuild: each build gem stands for one socket at most (a second socketed copy is NotInBuild).
-//  - OtherTier through gem data needs BOTH gems in the table; else the English names decide: the
-//    build gem's name (the table's when it knows the id) and the character gem's (the table's when it
-//    knows the id, else its own name, which is English only on an English client: another language
-//    simply finds no tier match). Tier bases are compared ASCII case-insensitively.
+//  - Gem ids are compared by GemData.h's NormalizeGemId rule, applied here without allocating.
+//  - OtherTier through gem data needs BOTH gems in the table; else the English names decide: the build
+//    gem's name and the character gem's, each the table's when it knows the gem (another game language
+//    without the table finds no tier match). Tier bases are compared ASCII case-insensitively.
 #include "SkillMatch.h"
 
+#include <algorithm>
 #include <string_view>
 
 namespace bp {
@@ -50,24 +45,146 @@ bool SameGemId(std::string_view a, std::string_view b) {
     return folderA == folderB && GemIdTail(a) == GemIdTail(b);
 }
 
-// The main skill of a group (see the top of this file), -1 none.
-int MainGemOf(const BuildSkillGroup& g) {
-    int ordinal = 0, firstEnabled = -1;
-    for (size_t k = 0; k < g.gems.size(); ++k) {
-        const BuildGem& gem = g.gems[k];
-        if (gem.support) continue;
-        if (ordinal == g.mainActive && gem.enabled) return static_cast<int>(k);
-        if (gem.enabled && firstEnabled < 0) firstEnabled = static_cast<int>(k);
-        ++ordinal;
-    }
-    return firstEnabled;
-}
-
 const GemInfo* InfoOfBuildGem(const GemData* gems, const BuildGem& g) {
     if (!gems || gems->Empty()) return nullptr;
     const GemInfo* info = g.gemId.empty() ? nullptr : gems->Find(g.gemId, g.variantId);
     if (!info && !g.name.empty()) info = gems->FindByName(g.name);
     return info;
+}
+
+// The index of a group's main skill (the header's rule), -1 none.
+int MainGemOf(const BuildSkillGroup& g, const GemData* gems) {
+    int ordinal = 0, active = -1, firstEnabled = -1, meta = -1;
+    for (size_t k = 0; k < g.gems.size(); ++k) {
+        const BuildGem& gem = g.gems[k];
+        if (gem.support) continue;
+        const bool isActive = ordinal++ == g.mainActive;
+        if (!gem.enabled) continue;
+        if (firstEnabled < 0) firstEnabled = static_cast<int>(k);
+        if (isActive) active = static_cast<int>(k);
+        if (meta < 0 || isActive)
+            if (const GemInfo* info = InfoOfBuildGem(gems, gem); info && info->meta) meta = static_cast<int>(k);
+    }
+    return meta >= 0 ? meta : active >= 0 ? active : firstEnabled;
+}
+
+// The same gem on two sides of the build.
+bool SameBuildGem(const BuildGem& a, const BuildGem& b) {
+    if (!a.gemId.empty() && !b.gemId.empty()) return SameGemId(a.gemId, b.gemId);
+    const std::string_view x = Trim(a.name), y = Trim(b.name);
+    return !x.empty() && EqualsNoCase(x, y);
+}
+
+// The sockets of one character skill against one group: the marks, and for each socket the gem of the group
+// it stands for (InBuild: that gem; OtherTier: the tier the build wants; -1 none).
+struct SocketFit {
+    std::vector<SocketMark> marks;
+    std::vector<int> gem;
+    int score = 0;        // 2 per InBuild, 1 per OtherTier
+    bool exact = false;   // nothing to add, to upgrade or to take out
+};
+
+SocketFit FitSockets(const BuildSkillGroup& g, int main, const CharSkill& sk, const GemData* gems) {
+    SocketFit fit;
+    fit.marks.assign(sk.supports.size(), SocketMark::None);
+    fit.gem.assign(sk.supports.size(), -1);
+    std::vector<uint8_t> taken(g.gems.size(), 0);
+    const auto open = [&](size_t j) { return static_cast<int>(j) != main && g.gems[j].enabled && !taken[j]; };
+    const auto take = [&](size_t k, size_t j, SocketMark mark) {
+        taken[j] = 1;
+        fit.marks[k] = mark;
+        fit.gem[k] = static_cast<int>(j);
+    };
+    int inBuild = 0, otherTier = 0, other = 0;
+    // 1. InBuild
+    for (size_t k = 0; k < sk.supports.size(); ++k)
+        for (size_t j = 0; j < g.gems.size() && sk.supports[k].present; ++j)
+            if (open(j) && SameGem(g.gems[j], sk.supports[k])) {
+                take(k, j, SocketMark::InBuild);
+                ++inBuild;
+                break;
+            }
+    // 2. OtherTier, against the gems not matched yet; 3. NotInBuild
+    for (size_t k = 0; k < sk.supports.size(); ++k) {
+        if (!sk.supports[k].present || fit.marks[k] != SocketMark::None) continue;
+        for (size_t j = 0; j < g.gems.size() && fit.gem[k] < 0; ++j)
+            if (open(j) && OtherTierOf(g.gems[j], sk.supports[k], gems)) take(k, j, SocketMark::OtherTier);
+        if (fit.gem[k] >= 0) {
+            ++otherTier;
+        } else {
+            fit.marks[k] = SocketMark::NotInBuild;
+            ++other;
+        }
+    }
+    int wanted = 0;
+    for (size_t j = 0; j < g.gems.size(); ++j) wanted += static_cast<int>(j) != main && g.gems[j].enabled ? 1 : 0;
+    fit.score = 2 * inBuild + otherTier;
+    fit.exact = inBuild == wanted && otherTier == 0 && other == 0;
+    return fit;
+}
+
+// A group of the build that may be shown, and the character's skill it took.
+struct Candidate {
+    int group = -1, main = -1;   // index into the set's groups; index into that group's gems
+    bool granted = false;
+    bool copy = false;           // Path of Building's generated copy of a skill another group is about
+    int skill = -1;
+    SocketFit fit;               // against `skill`
+};
+
+// Path of Building writes a group for every skill an item or a passive grants and keeps it beside the group
+// the author made for that skill. Such a group (granted, nothing but the skill gem) is a copy when another
+// group has the same main gem and is the author's own, carries other gems, or is an earlier copy.
+void FlagCopies(const BuildSkillSet& set, std::vector<Candidate>& cands) {
+    const auto bare = [&](const Candidate& c) {
+        const std::vector<BuildGem>& gems = set.groups[static_cast<size_t>(c.group)].gems;
+        for (size_t k = 0; k < gems.size(); ++k)
+            if (static_cast<int>(k) != c.main && gems[k].enabled) return false;
+        return true;
+    };
+    const auto main = [&](const Candidate& c) -> const BuildGem& {
+        return set.groups[static_cast<size_t>(c.group)].gems[static_cast<size_t>(c.main)];
+    };
+    for (size_t i = 0; i < cands.size(); ++i) {
+        if (!cands[i].granted || !bare(cands[i])) continue;
+        for (size_t j = 0; j < cands.size() && !cands[i].copy; ++j)
+            cands[i].copy = j != i && SameBuildGem(main(cands[i]), main(cands[j])) && (j < i || !cands[j].granted || !bare(cands[j]));
+    }
+}
+
+// Pairs the candidates (the copies, or all the others) with the character's unused skills of the same gem, the
+// best fit of the sockets first (the header's order).
+void Pair(const BuildSkillSet& set, bool copies, const std::vector<CharSkill>& skills, const GemData* gems,
+          std::vector<Candidate>& cands, std::vector<uint8_t>& used) {
+    struct Option {
+        size_t cand = 0, skill = 0;
+        bool sameSource = false;
+        SocketFit fit;
+    };
+    std::vector<Option> options;
+    for (size_t i = 0; i < cands.size(); ++i) {
+        const Candidate& c = cands[i];
+        if (c.copy != copies) continue;
+        const BuildSkillGroup& g = set.groups[static_cast<size_t>(c.group)];
+        for (size_t k = 0; k < skills.size(); ++k)
+            if (!used[k] && SameGem(g.gems[static_cast<size_t>(c.main)], skills[k].gem))
+                options.push_back({i, k, c.granted == skills[k].itemGranted, FitSockets(g, c.main, skills[k], gems)});
+    }
+    // `exact` only chooses between copies for one group: between groups it would hand a skill without supports
+    // to the group that wants none, and the supports of the first group would never be named.
+    std::sort(options.begin(), options.end(), [](const Option& a, const Option& b) {
+        if (a.fit.score != b.fit.score) return a.fit.score > b.fit.score;
+        if (a.sameSource != b.sameSource) return a.sameSource;
+        if (a.cand != b.cand) return a.cand < b.cand;
+        if (a.fit.exact != b.fit.exact) return a.fit.exact;
+        return a.skill < b.skill;
+    });
+    for (Option& o : options) {
+        if (cands[o.cand].skill >= 0 || used[o.skill]) continue;
+        used[o.skill] = 1;
+        cands[o.cand].skill = static_cast<int>(o.skill);
+        cands[o.cand].fit = std::move(o.fit);
+    }
 }
 
 } // namespace
@@ -104,30 +221,46 @@ SkillAdvice MatchSkills(const BuildData& build, int skillSet, const SkillsState*
         a.charKnown = skills && skills->skillsKnown;
         const Have unknownOrNo = a.charKnown ? Have::No : Have::Unknown;
 
+        std::vector<Candidate> cands;
         for (size_t gi = 0; gi < set.groups.size(); ++gi) {
             const BuildSkillGroup& g = set.groups[gi];
             if (!g.enabled) continue;
-            const bool granted = g.source != GroupSource::Gems;
-            if (granted && !includeGranted) continue;
-            const int main = MainGemOf(g);
-            if (main < 0) continue;
-            const BuildGem& mg = g.gems[static_cast<size_t>(main)];
+            Candidate c;
+            c.granted = g.source != GroupSource::Gems;
+            if (c.granted && !includeGranted) continue;
+            c.group = static_cast<int>(gi);
+            c.main = MainGemOf(g, gems);
+            if (c.main >= 0) cands.push_back(std::move(c));
+        }
+        FlagCopies(set, cands);
+        if (a.charKnown) {
+            std::vector<uint8_t> used(skills->skills.size(), 0);
+            Pair(set, false, skills->skills, gems, cands, used);
+            Pair(set, true, skills->skills, gems, cands, used);
+            a.charSkills.resize(skills->skills.size());
+            for (size_t ci = 0; ci < a.charSkills.size(); ++ci)
+                a.charSkills[ci].sockets.assign(skills->skills[ci].supports.size(), SocketMark::None);
+        }
+
+        for (Candidate& c : cands) {
+            if (c.copy && c.skill < 0) continue;   // the skill is listed by the other group
+            const BuildSkillGroup& g = set.groups[static_cast<size_t>(c.group)];
+            const BuildGem& mg = g.gems[static_cast<size_t>(c.main)];
+            const int index = static_cast<int>(a.groups.size());
             GroupAdvice ga;
-            ga.group = static_cast<int>(gi);
-            ga.mainGem = main;
+            ga.group = c.group;
+            ga.mainGem = c.main;
             ga.name = mg.name;
             ga.label = g.label;
             ga.level = mg.level;
             ga.quality = mg.quality;
             ga.color = GemColorOf(gems, mg.gemId, mg.name);
-            ga.granted = granted;
-            ga.have = unknownOrNo;
+            ga.granted = c.granted;
+            ga.have = c.skill >= 0 ? Have::Yes : unknownOrNo;
             for (size_t k = 0; k < g.gems.size(); ++k) {
                 const BuildGem& gem = g.gems[k];
-                // Every enabled gem but the main one, supports and active gems alike: an active gem the
-                // build keeps in a meta gem's socket (Bone Cage in Cast on Critical, a curse in
-                // Blasphemy) is socketed like a support and must be shown and added like one.
-                if (static_cast<int>(k) == main || !gem.enabled) continue;
+                // Active gems too: one the build keeps in a meta gem's socket is shown and added like a support.
+                if (static_cast<int>(k) == c.main || !gem.enabled) continue;
                 SupportAdvice sa;
                 sa.gem = static_cast<int>(k);
                 sa.name = gem.name;
@@ -135,82 +268,36 @@ SkillAdvice MatchSkills(const BuildData& build, int skillSet, const SkillsState*
                 sa.have = unknownOrNo;
                 ga.supports.push_back(std::move(sa));
             }
-            a.groups.push_back(std::move(ga));
-        }
-        if (!a.charKnown) return a;
-
-        // Groups -> the character's skills: the first unused skill with the group's main gem.
-        const std::vector<CharSkill>& cs = skills->skills;
-        a.charSkills.resize(cs.size());
-        std::vector<uint8_t> used(cs.size(), 0);
-        for (size_t gi = 0; gi < a.groups.size(); ++gi) {
-            GroupAdvice& ga = a.groups[gi];
-            const BuildGem& mg = set.groups[static_cast<size_t>(ga.group)].gems[static_cast<size_t>(ga.mainGem)];
-            for (size_t ci = 0; ci < cs.size(); ++ci) {
-                if (used[ci] || !SameGem(mg, cs[ci].gem)) continue;
-                used[ci] = 1;
-                ga.have = Have::Yes;
-                ga.charSkill = static_cast<int>(ci);
-                a.charSkills[ci].group = static_cast<int>(gi);
-                break;
+            if (c.skill < 0) {
+                if (a.charKnown) a.missing.push_back(index);
+                a.groups.push_back(std::move(ga));
+                continue;
             }
-            if (ga.have != Have::Yes) a.missing.push_back(static_cast<int>(gi));
-        }
 
-        // Sockets of every matched skill.
-        for (size_t ci = 0; ci < cs.size(); ++ci) {
-            CharSkillAdvice& adv = a.charSkills[ci];
-            const CharSkill& sk = cs[ci];
-            adv.sockets.assign(sk.supports.size(), SocketMark::None);
-            adv.socketWant.assign(sk.supports.size(), -1);
-            if (adv.group < 0) continue;
-            GroupAdvice& ga = a.groups[static_cast<size_t>(adv.group)];
-            const BuildSkillGroup& g = set.groups[static_cast<size_t>(ga.group)];
-            auto supportIndexOf = [&ga](int gem) {
-                for (size_t si = 0; si < ga.supports.size(); ++si)
-                    if (ga.supports[si].gem == gem) return static_cast<int>(si);
-                return -1;
-            };
-            std::vector<uint8_t> gemTaken(g.gems.size(), 0);
-            // 1. InBuild
-            for (size_t k = 0; k < sk.supports.size(); ++k) {
-                if (!sk.supports[k].present) continue;
-                for (size_t j = 0; j < g.gems.size(); ++j) {
-                    if (static_cast<int>(j) == ga.mainGem || !g.gems[j].enabled || gemTaken[j]) continue;
-                    if (!SameGem(g.gems[j], sk.supports[k])) continue;
-                    gemTaken[j] = 1;
-                    adv.sockets[k] = SocketMark::InBuild;
-                    const int si = supportIndexOf(static_cast<int>(j));
-                    adv.socketWant[k] = si;
-                    if (si >= 0) ga.supports[static_cast<size_t>(si)].have = Have::Yes;
-                    break;
-                }
-            }
-            // 2. OtherTier, against the supports not matched yet
-            for (size_t k = 0; k < sk.supports.size(); ++k) {
-                if (!sk.supports[k].present || adv.sockets[k] != SocketMark::None) continue;
+            // The sockets of the skill it took.
+            const CharSkill& sk = skills->skills[static_cast<size_t>(c.skill)];
+            CharSkillAdvice& adv = a.charSkills[static_cast<size_t>(c.skill)];
+            adv.group = index;
+            for (size_t k = 0; k < c.fit.marks.size(); ++k) {
+                if (c.fit.marks[k] == SocketMark::NotInBuild) adv.notInBuild.push_back(static_cast<int>(k));
                 for (size_t si = 0; si < ga.supports.size(); ++si) {
                     SupportAdvice& sup = ga.supports[si];
-                    if (sup.have == Have::Yes || sup.otherTier) continue;
-                    if (!OtherTierOf(g.gems[static_cast<size_t>(sup.gem)], sk.supports[k], gems)) continue;
-                    sup.otherTier = true;
-                    sup.haveName = sk.supports[k].name;
-                    adv.sockets[k] = SocketMark::OtherTier;
-                    adv.socketWant[k] = static_cast<int>(si);
-                    break;
+                    if (c.fit.gem[k] < 0 || sup.gem != c.fit.gem[k]) continue;
+                    if (c.fit.marks[k] == SocketMark::InBuild) {
+                        sup.have = Have::Yes;
+                    } else {
+                        sup.otherTier = true;
+                        sup.haveName = sk.supports[k].name;
+                    }
                 }
             }
-            // 3. NotInBuild
-            for (size_t k = 0; k < sk.supports.size(); ++k)
-                if (sk.supports[k].present && adv.sockets[k] == SocketMark::None) {
-                    adv.sockets[k] = SocketMark::NotInBuild;
-                    adv.notInBuild.push_back(static_cast<int>(k));
-                }
+            adv.sockets = std::move(c.fit.marks);
             for (size_t si = 0; si < ga.supports.size(); ++si) {
                 const SupportAdvice& sup = ga.supports[si];
                 if (sup.have == Have::Yes) continue;
                 (sup.otherTier ? adv.upgrade : adv.add).push_back(static_cast<int>(si));
             }
+            a.groups.push_back(std::move(ga));
         }
     } catch (...) {
         a = SkillAdvice{};

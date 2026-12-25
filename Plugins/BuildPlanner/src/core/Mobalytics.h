@@ -1,15 +1,14 @@
 #pragma once
-// BuildPlanner - Mobalytics build links
-// Mobalytics.h - imports a Path of Exile 2 build from a Mobalytics build link (the kinds
-// MobalyticsFeatured / ById / BySlug of ClassifyInput, PobImport.h) into the same BuildData a Path of
-// Building import makes. Pure: no SDK, no ImGui; it downloads only through the HttpFn it is given.
+// Imports a Path of Exile 2 build from a Mobalytics build link (the kinds MobalyticsFeatured / ById / BySlug of
+// ClassifyInput, PobImport.h) into the same BuildData a Path of Building import makes. Pure: no SDK, no
+// ImGui; it downloads only through the HttpFn it is given.
 //
 // Transport. The site's own GraphQL endpoint (kMobalyticsApiUrl), never its pages (they sit behind a
-// browser check): an ordinary GraphQL POST, Content-Type application/json, a JSON body {query,
-// variables}, the plugin's own User-Agent; besides those only what WinHTTP adds by itself (Host,
-// Content-Length, Connection) and Accept-Encoding gzip / deflate from its decompression option (Http.h).
-// Never a browser-only header. The query text is a constant;
-// the variables are built from the link's checked parts with JSON escaping.
+// browser check): an ordinary GraphQL POST, Content-Type application/json, a JSON body {query, variables},
+// the plugin's own User-Agent and what WinHTTP adds by itself (Http.h). Never a browser-only header. The
+// query text is a constant; the variables are built from the link's checked parts with JSON escaping. After
+// any change of either, run mobalytics_live_links_import (tests/TestMobalytics.cpp): only it shows that the
+// site accepts the text.
 //   1. The document, by link kind: userGeneratedDocumentBySlug {slug, type "builds"} (a featured
 //      guide), userGeneratedDocumentById {id} (a community build by its uuid),
 //      userGeneratedDocumentBySlugifiedNameV2 {authorProfileName, slugifiedName, type "builds"}.
@@ -17,9 +16,10 @@
 //      when a variant that is imported has gems. When it fails the import still succeeds: gems are
 //      matched by name and kind (GemData::FindByName(name, support)) and a warning says so.
 //
-// Mapping (everything dropped is named once in ImportResult::warnings, English):
+// Mapping (what is dropped is counted and named once in ImportResult::warnings, English):
 //   - One BuildSpec per variant with passives, in the author's order (the content block's
 //     childrenVariants; values it does not list follow in their own order), titled by the variant's
+//     title ("Variant N" without one).
 //     title ("Variant N" without one). A variant without passives is skipped with a warning.
 //   - nodes = main + weapon set 1 + weapon set 2 + ascendancy ("node-<PassiveSkillGraphId>": base ids,
 //     the tree data's own); weaponSet1 = set 1 minus main, weaponSet2 = set 2 minus main minus set 1.
@@ -36,7 +36,7 @@
 //     ascendName are the tags' names. treeVersion "<a>_<b>" from the author's patch tag slug
 //     "<a>-<b>[-...]" ("1-0-cow" -> "1_0"), else "" (unknown). Level 0 (not given).
 //   - Jewels in sockets: a BuildItem per jewel (a unique by its name from the slug, else the base:
-//     "Sapphire"); their mod ids are no text and are dropped.
+//     "Sapphire"); their mods come as ids without text and are dropped.
 //   - One BuildSkillSet and one BuildItemSet per stage, titled like it (Loadouts link equal titles).
 //     A group per gem entry (source Item when grantedByWeaponSet, else Gems): the active gem, then its
 //     sub skills. A gem resolves through the gem list's urlSlug, then its own slug, as a granted effect
@@ -48,7 +48,7 @@
 //
 // Failure is closed: a failed import changes nothing (ImportFromText) and names the cause:
 //   - MobalyticsNotFound: error "NOT_FOUND", or no document;
-//   - MobalyticsPrivate: error "UNAUTHORIZED" (a private build or a draft);
+//   - MobalyticsPrivate: error "UNAUTHORIZED" or "FORBIDDEN" (a private build or a draft);
 //   - MobalyticsFormat: an answer this plugin cannot read: HTTP 4xx but 429 (400 = the query was
 //     refused, a GraphQL validation error; 403 = a browser check; Http keeps no body of such an answer,
 //     so the detail is its status), a redirect, an HTML page, no JSON, an answer over
@@ -87,12 +87,12 @@ HttpRequest MobalyticsDocumentRequest(const Classified& link);
 // The POST of request 2: the static gem list.
 HttpRequest MobalyticsGemListRequest();
 
-// "AscendancyMonk3Notable2_2" -> "passive-ascendancymonk3notable2-2": how Mobalytics names a passive
-// option (ASCII lower case, '_' as '-').
+// How Mobalytics names a passive option: "AscendancyMonk3Notable2_2" -> "passive-ascendancymonk3notable2-2"
+// (ASCII lower case, '_' as '-').
 std::string MobalyticsPassiveSlug(std::string_view gameId);
 
 // The whole import of a Mobalytics build link of kind MobalyticsFeatured / ById / BySlug. Fills
-// r.build, r.warnings and r.httpStatus; false with r.problem / r.detail (English) on failure. `gems`
+// r.build and r.warnings; false with r.problem / r.detail (English) on failure. `gems`
 // and `tree` may be null (then nothing is resolved through them, with a warning). Never throws.
 bool ImportMobalytics(const Classified& link, const std::atomic<bool>* cancel, const HttpFn& http, const GemData* gems,
                       const PassiveTree* tree, ImportResult& r);

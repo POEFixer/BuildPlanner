@@ -1,19 +1,15 @@
-// BuildPlanner - the passive tree overlay
+// OverlayTree.cpp - the passive tree overlay: rings, step numbers, lines, weapon set and attribute badges, the
+// summary box and the tooltip, drawn while the game's passive tree is open.
 // BP_TESTS_EXCLUDE: ImGui + the plugin SDK; not built into tests/.
-// OverlayTree.cpp - the passive tree overlay: rings, step numbers, lines, weapon set and
-// attribute badges, the summary box and the tooltip, drawn while the game's passive tree is open.
 //
-// Layers, bottom to top: lines, rings, badges, the summary card, the tooltip card. Everything is in
-// game client pixels on OverlayDrawList(); the node positions come from the live UI (TreeTable +
-// TreePose), the tree data gives kinds, names and the shape of the links.
-// Nothing is drawn over what covers the tree (Covers): the tree panel's own parts (the points panel,
-// the title) and the HUD at the bottom of the client (TreePose::occluders), a tooltip of the game
-// (TreePose::tooltip: the passive's under the cursor, or any other) and our own "Build skills"
-// window. Nodes under them get no ring, lines are cut at their edges, and no card touches a tooltip.
-// Only when the readers could not find where the game reports its tooltips (TooltipSource::manager
+// Layers, bottom to top: lines, rings, badges, the summary card, the tooltip card. Everything is in game client
+// pixels on OverlayDrawList(); the node positions come from the live UI (TreeTable + TreePose), the tree data
+// gives kinds, names and the shape of the links.
+// Nothing is drawn over what covers the tree (Covers): the tree panel's own parts (the points panel, the title)
+// and the HUD at the bottom of the client (TreePose::occluders), a tooltip of the game (TreePose::tooltip) and
+// our own "Build skills" window. Nodes under them get no ring, lines are cut at their edges, and no card touches
+// a tooltip. Only when the readers could not find where the game reports its tooltips (TooltipSource::manager
 // == 0) a guess stands in for the passive tooltip (GuessGameTip): rings and lines in it are faint.
-// The node loop allocates nothing once warm (two file-static scratch vectors); cards are built only
-// for the summary and for the one hovered ring.
 #include "Theme.h"
 #include "Ui.h"
 
@@ -39,15 +35,14 @@ constexpr size_t kMaxTitleBytes = 60;    // of the build's name and of a stage's
 constexpr float kTipFade = 0.22f;        // rings and lines where the game's tooltip is only guessed
 
 // The guess of the game's own passive tooltip (measured on the 0.5.5 client): 728 units wide at 1.3 x
-// clientH / 1600, centred on the node, its bottom 20 units above the node's top, moved down to stay
-// inside the client. Its height follows the text: the smallest seen is 263 units; kTipTallUnits is a
-// generous bound for what it may cover.
+// clientH / 1600, centred on the node, its bottom 20 units above the node's top, moved down to stay inside the
+// client. Its height follows the text: 263 units is the smallest seen, kTipTallUnits a generous upper bound.
 constexpr float kTipScale = 1.3f / 1600.0f;
 constexpr float kTipWidthUnits = 728.0f, kTipGapUnits = 20.0f, kTipMinUnits = 263.0f, kTipTallUnits = 560.0f;
 
 struct Proj {
     float x = 0.0f, y = 0.0f, r = 0.0f;   // centre and ring radius, client px
-    float fade = 1.0f;                    // alpha factor (under the game's tooltip)
+    float fade = 1.0f;                    // alpha factor: kTipFade inside the guessed tooltip
     bool ok = false;
 };
 
@@ -59,8 +54,8 @@ struct Ring {
     NodeState state = NodeState::None;
 };
 
-// Scratch of the node loop, kept across frames so that the loop allocates nothing once warm.
-// DrawUI runs on the render thread only.
+// Scratch of the node loop, kept across frames so that the loop allocates nothing once warm (render thread
+// only).
 std::vector<Proj> g_proj;
 std::vector<Ring> g_rings;
 
@@ -94,7 +89,7 @@ float WrapPi(float a) {
 
 bool Finite(float a, float b) { return std::isfinite(a) && std::isfinite(b); }
 
-// What covers the tree this frame: nothing is drawn under these.
+// What covers the tree this frame.
 constexpr int kMaxCovers = static_cast<int>(kMaxTreeOccluders) + theme::Avoid::kMax + 2;
 struct Covers {
     Rect rects[kMaxCovers];
@@ -105,7 +100,6 @@ struct Covers {
     void Add(const theme::Avoid& a) {
         for (int i = 0; i < a.count; ++i) Add(a.rects[i]);
     }
-    // Does the box touch one of them?
     bool Hits(const ImVec2& pos, const ImVec2& size) const {
         for (int i = 0; i < count; ++i)
             if (theme::Overlaps(rects[i], pos, size)) return true;
@@ -113,7 +107,7 @@ struct Covers {
     }
 };
 
-// Does a disc touch one of the covers?
+// Does a disc (its bounding box) touch one of the covers?
 bool Covered(const Covers& covers, float x, float y, float radius) {
     for (int i = 0; i < covers.count; ++i) {
         const Rect& r = covers.rects[i];
@@ -289,10 +283,9 @@ const char* AttrName(Attr a) {
     }
 }
 
-// The stage's title as the summary and the tooltip name it: the tree's own title without Path of
-// Building's loadout tag, else "Tree n". Stage::title is already clean, and empty exactly when the raw
-// title was only a tag ("{2}") or blanks: the raw title must never stand in for it. The
-// raw one is read, cleaned the same way, only when the stages are missing.
+// The stage's title as the summary and the tooltip name it, else "Tree n". Stage::title is empty exactly when
+// the raw title was only Path of Building's loadout tag ("{2}") or blanks: the raw title must never stand in
+// for it. It is read, cleaned the same way, only when the stages are missing.
 std::string SpecLabel(const StoredBuild& build, const std::vector<Stage>& stages, int spec) {
     std::string title;
     if (spec >= 0 && static_cast<size_t>(spec) < stages.size()) title = stages[static_cast<size_t>(spec)].title;
@@ -307,8 +300,8 @@ const ObjectiveRow* RowOf(const std::vector<ObjectiveRow>& rows, uint32_t object
     return nullptr;
 }
 
-// Where the game's own tooltip of the passive under the cursor is expected (the guess above): the
-// stand-in while the game's real tooltip cannot be read. ok == false: the cursor is on no passive.
+// Where the game's own tooltip of the passive under the cursor is expected (the constants above). ok == false:
+// the cursor is on no passive.
 Rect GuessGameTip(const OverlayFrame& f) {
     Rect guess;
     if (!f.mouseValid) return guess;
@@ -345,6 +338,11 @@ Rect GuessGameTip(const OverlayFrame& f) {
     return guess;
 }
 
+// The colour of a weapon set's badge and of the line that names it.
+ImU32 SetColor(WeaponSet set) {
+    return set == WeaponSet::One ? theme::kSetOne : set == WeaponSet::Two ? theme::kSetTwo : theme::kSetThree;
+}
+
 void AddStateLines(Card& card, const PassiveTree& tree, const PlanView& pv, const ActiveView& av, const Ring& d) {
     const Plan& plan = pv.plan;
     const Node& n = tree.nodes[d.node];
@@ -355,14 +353,17 @@ void AddStateLines(Card& card, const PassiveTree& tree, const PlanView& pv, cons
     const ImU32 color = theme::Opaque(d.color);
     const WeaponSet wantSet = plan.wantSet[d.node];
     const Attr wantAttr = plan.wantAttr[d.node];
-    // The build's pick on a variant-choice passive (Planner.h Plan::wantVariant), named like an attribute.
+    // The build's pick on a variant-choice passive (Planner.h Plan::wantVariant).
     const std::string& wantOption = ChoiceName(n, plan.wantVariant[d.node]);   // sizes checked in DrawTree
     const auto optionLine = [&] {
         if (!wantOption.empty()) card.Line(I18n::TrF("ov_tip_pick", {{"option", theme::Shortened(wantOption, kMaxTitleBytes)}}), theme::kText);
     };
     const auto setLine = [&](WeaponSet set) {
-        card.Line(set == WeaponSet::One ? I18n::Tr("ov_tip_set_one") : set == WeaponSet::Two ? I18n::Tr("ov_tip_set_two") : I18n::Tr("ov_tip_set_none"),
-                  set == WeaponSet::One ? theme::kSetOne : set == WeaponSet::Two ? theme::kSetTwo : theme::kText);
+        card.Line(set == WeaponSet::One     ? I18n::Tr("ov_tip_set_one")
+                  : set == WeaponSet::Two   ? I18n::Tr("ov_tip_set_two")
+                  : set == WeaponSet::Three ? I18n::Tr("ov_tip_set_three")
+                                            : I18n::Tr("ov_tip_set_none"),
+                  set == WeaponSet::None ? theme::kText : SetColor(set));
     };
 
     switch (d.state) {
@@ -455,13 +456,12 @@ void BuildTooltip(Card& card, App& app, const PassiveTree& tree, const Ring& d) 
     }
 }
 
-// Where the card of the hovered ring goes: below the node (the game's own tooltip sits above it):
-// centred, else ending at the node's right edge (left of the game's key hints), else centred below
-// those hints, else right of them; else beside the node, else beside or below a tooltip of the game,
-// else above the node.
-// Never on a tooltip of the game, the points panel, the title, our own window (`keepOff`) or the ring
-// itself; off the HUD (`soft`) and the game's key hints (`hints`, ok == false: none) while another
-// place is free, the HUD first. false = no place: no card this frame.
+// Where the card of the hovered ring goes: below the node (the game's own tooltip sits above it): centred, else
+// ending at the node's right edge (left of the game's key hints), else centred below those hints, else right of
+// them; else beside the node, else beside or below a tooltip of the game, else above the node.
+// Never on `keepOff` (a tooltip of the game, the points panel, the title, our own window) or the ring itself;
+// off the HUD (`soft`) and the game's key hints (`hints`, ok == false: none) while another place is free, the
+// HUD first. false = no place: no card this frame.
 bool PlaceTooltip(const OverlayFrame& f, const Ring& d, const ImVec2& size, const Covers& keepOff, const Covers& soft, const Rect& hints,
                   const Covers& tips, ImVec2& out) {
     const float gap = PluginUi::SnapPx(Em() * 0.5f);
@@ -507,7 +507,6 @@ void BuildSummary(Card& card, App& app, const PassiveTree& tree) {
     const Plan& plan = pv.plan;
     const CharState& ch = *f.character;
 
-    // The build and its stage: one line when they fit, two when not.
     const std::string name = theme::Shortened(av.build->name, kMaxTitleBytes);
     const std::string stage = SpecLabel(*av.build, av.stages, av.sets.spec);
     card.Inline({{name, theme::kCaption}, {stage, theme::kTextDim}});
@@ -539,8 +538,8 @@ void BuildSummary(Card& card, App& app, const PassiveTree& tree) {
     } else if (next.kind == NextKind::Done) {
         card.MarkLine(Mark::Tick, I18n::Tr("ov_sum_done"), theme::Opaque(s.colorMissing));
     } else if (!pv.classDiffers) {
-        // With another class nothing is in reach by design: the class line below says what to do,
-        // and "refund the red ones first" would send the player the wrong way.
+        // With another class nothing is in reach by design: the class line below says what to do, and "refund
+        // the red ones first" would send the player the wrong way.
         card.Small(I18n::Tr("ov_sum_blocked"));
     }
 
@@ -592,7 +591,6 @@ void DrawTree(App& app) {
     const float px = em / 13.0f;    // Settings::lineWidth is in px at font size 13
     const float baseThick = std::max(1.5f, s.lineWidth * 0.8f) * px;
 
-    // What covers the tree: the panel's own parts and the HUD, the game's tooltips, our own window.
     const theme::Avoid tips = theme::GameTooltips(pose, f.gearFrame, f.skillsFrame);
     const Rect window = theme::SkillsWindowBox();
     const int occluders = std::clamp(pose.occluderCount, 0, static_cast<int>(kMaxTreeOccluders));
@@ -629,9 +627,8 @@ void DrawTree(App& app) {
         const Vec2 c = pose.Centre(*ui);
         const float r = pose.Radius(*ui) * s.ringScale + 1.5f * px;
         if (!Finite(c.x, c.y) || !std::isfinite(r) || r <= 0.0f || r > cw + ch) continue;
-        // Nothing under the points panel, the title, the HUD or a tooltip of the game. The passive the
-        // game's tooltip belongs to keeps its ring while the tooltip only touches it (the game puts the
-        // tooltip right above the node, and against it at the top of the client).
+        // The passive the game's tooltip belongs to keeps its ring while the tooltip only touches it (the game
+        // puts the tooltip right above the node, and against it at the top of the client).
         if (ui->element == tipOwner ? (Covered(fixed, c.x, c.y, r + baseThick) || Covered(covers, c.x, c.y, pose.Radius(*ui) - 1.0f))
                                     : Covered(covers, c.x, c.y, r + baseThick))
             continue;
@@ -640,8 +637,8 @@ void DrawTree(App& app) {
         g_proj[i] = p;
     }
 
-    // Lines, under the rings. Width 0 is the thinnest line, a 1 px hairline, as the Display tab's tip
-    // says; "Lines between passives" is what turns them off.
+    // Lines, under the rings. Width 0 is the thinnest line, a 1 px hairline, as the Display tab's tip says; the
+    // "Lines between passives" switch is what turns them off.
     if (s.showLines) {
         const float width = std::max(1.0f, s.lineWidth * px);
         for (const PlanEdge& e : plan.edges) {
@@ -698,7 +695,7 @@ void DrawTree(App& app) {
             if (s.showSetBadges && set != WeaponSet::None && setMatters) {
                 const ImVec2 at = BadgeAt(d, 1.0f, 1.0f, smallRadius);
                 if (!Covered(covers, at.x, at.y, smallRadius))
-                    theme::DrawBadge(dl, at, set == WeaponSet::One ? "I" : "II", set == WeaponSet::One ? theme::kSetOne : theme::kSetTwo, smallScale);
+                    theme::DrawBadge(dl, at, set == WeaponSet::One ? "I" : set == WeaponSet::Two ? "II" : "III", SetColor(set), smallScale);
             }
             const Attr attr = plan.wantAttr[d.node];
             const bool attrMatters = d.state != NodeState::Adjust || (plan.adjustBits[d.node] & kAdjustAttribute) != 0;
@@ -739,9 +736,8 @@ void DrawTree(App& app) {
         }
     }
 
-    // The summary, top left. It steps aside for a tooltip of the game, for our own window, for the
-    // card of the hovered ring when the two would overlap, and while the cursor is on it (so that the
-    // nodes under it can be seen and hovered).
+    // The summary, top left. It steps aside for a tooltip of the game, for our own window, for the card of the
+    // hovered ring, and while the cursor is on it (so that the nodes under it can be seen and hovered).
     Card summary(boxMaxWidth);
     ImVec2 summaryPos, summarySize;
     bool showSummary = false;
@@ -756,9 +752,8 @@ void DrawTree(App& app) {
         Card tooltip(std::min(em * 21.0f, std::max(em * 10.0f, cw * 0.4f)));
         BuildTooltip(tooltip, app, tree, *hovered);
         const ImVec2 size = tooltip.Size();
-        // With its tooltip the game shows key hints ("Inspect", "Compare") right of the passive: two
-        // short lines from the node's middle down (seen on the captures; they are no part of the
-        // tooltip's rectangle).
+        // With its tooltip the game shows key hints ("Inspect", "Compare") right of the passive: two short lines
+        // from the node's middle down, no part of the tooltip's rectangle (seen on the 0.5.5 captures).
         Rect hints;
         if (tipRects.count > 0) hints = Rect{hovered->x + hovered->r, hovered->y - hovered->r, ch * 0.17f, hovered->r * 2.0f + ch * 0.045f, true};
         ImVec2 pos;

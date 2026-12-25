@@ -1,11 +1,6 @@
-// BuildPlanner - Path of Building import
-// PobImport.cpp - see PobImport.h. The decoder half (base64, inflate, the XML scanner, entity
-// decoding, the node-list parser) is POE1Fixer PassiveTreePlanner's PobImport.cpp; the link table,
-// the PoE2 sections (<Skills>, <Items>, the <Spec> children) and the poe.ninja character page are new.
-//
-// Everything here treats its input as untrusted (a paste, a download): every size is bounded before
-// it is used, the XML scanner is iterative with a depth cap, and inflate streams into a buffer that
-// can never grow past 16 MiB. No function lets an exception escape.
+// See PobImport.h. The input is untrusted (a paste, a download): every size is bounded before it is used, the
+// XML scanner is iterative with a depth cap, and inflate streams into a buffer that can never grow past
+// 16 MiB. No function lets an exception escape.
 #include "PobImport.h"
 
 #include <algorithm>
@@ -170,8 +165,6 @@ void AppendUtf8(std::string& out, uint32_t cp) {
     }
 }
 
-// ---- base64 ------------------------------------------------------------------------------------
-
 // BadChar: a character outside the alphabet, data after padding or more than two '='. BadPadding:
 // padding that does not complete the last group. Cut: the text ends one character into a group with
 // no padding, which no whole encoding does: the text was cut off there.
@@ -219,8 +212,6 @@ B64Status DecodeB64(std::string_view text, std::vector<uint8_t>& out) {
     }
     return B64Status::Ok;
 }
-
-// ---- inflate -----------------------------------------------------------------------------------
 
 enum class InflateStatus { Ok, TooLarge, Truncated, Corrupt, NoMemory };
 
@@ -272,8 +263,6 @@ InflateStatus Inflate(const std::vector<uint8_t>& in, int windowBits, std::strin
         }
     }
 }
-
-// ---- XML ---------------------------------------------------------------------------------------
 
 struct XmlAttr {
     std::string_view name;
@@ -575,8 +564,8 @@ std::vector<uint16_t> Minus(const std::vector<uint16_t>& a, const std::vector<ui
 
 std::string CleanText(std::string_view s, size_t maxBytes) { return Utf8Clamp(Trim(StripPobColors(s)), maxBytes); }
 
-// ---- class / ascendancy maps (Path of Building's legacyClassIdMap; tree.json "classes" per version) --
-
+// Path of Building's legacyClassIdMap, and the "classes" of its tree data per version (PobImport.h, "Class and
+// ascendancy").
 struct LegacyClasses {
     std::string_view version;
     int classByIndex[8];   // legacy classId (0-based) -> integerId, -1 past the end
@@ -690,8 +679,7 @@ bool IsAscendancyIdText(std::string_view s) {
     return true;
 }
 
-// ---- the official tree link inside <URL> (GGG's format, PassiveSpec:DecodeURL) -----------------
-
+// The official tree link inside <URL> (GGG's format; Path of Building's PassiveSpec:DecodeURL).
 struct UrlTree {
     int classByte = -1, ascendByte = 0;
     std::vector<uint16_t> nodes;
@@ -727,8 +715,6 @@ bool DecodeTreeUrl(std::string_view url, UrlTree& out) {
     return true;
 }
 
-// ---- the parse state of one document ------------------------------------------------------------
-
 struct Warnings {
     std::vector<std::string>* out = nullptr;
     size_t count = 0;
@@ -742,7 +728,7 @@ struct SpecDraft {
     std::string title, treeVersion, classInternal, classLegacy, ascInternal, ascLegacy, nodes, url;
     bool hasClassInternal = false, hasClassLegacy = false, hasAscInternal = false, hasAscLegacy = false, hasNodes = false,
          hasUrl = false;
-    std::vector<std::pair<int, std::string>> weaponSets;   // (1 / 2, node list) in document order
+    std::vector<std::pair<int, std::string>> weaponSets;   // (1 / 2 / 3, node list) in document order
     std::vector<std::string> strNodes, dexNodes, intNodes;
     std::vector<std::pair<uint16_t, int>> sockets;          // (node, <Item id>) in document order
     std::vector<std::pair<uint16_t, std::string>> notes;    // in document order
@@ -767,6 +753,14 @@ struct ItemSetDraft {
     BuildItemSet set;
     std::vector<std::pair<std::string, int>> slots;   // (slot name, <Item id>, 0 = empty) in document order
 };
+
+// "WeaponSet1" .. "WeaponSet3" (the passives of a <Spec> taken with that set's points) -> 1..3, else 0.
+int WeaponSetElement(std::string_view name) {
+    constexpr std::string_view kPrefix = "WeaponSet";
+    if (name.size() != kPrefix.size() + 1 || !StartsWith(name, kPrefix)) return 0;
+    const char n = name.back();
+    return (n >= '1' && n <= '3') ? n - '0' : 0;
+}
 
 void ReadSpecAttrs(const XmlScanner& sc, SpecDraft& d) {
     d.title = AttrText(sc, "title");
@@ -839,18 +833,19 @@ BuildSpec FinishSpec(const SpecDraft& d, size_t index, Warnings& warn, std::vect
         sp.nodes.resize(kMaxNodes);
     }
 
-    // Weapon sets: subsets of the nodes, disjoint; a later <WeaponSetN> wins a node listed in both.
-    std::vector<uint16_t> ws[3];
+    // Weapon sets: subsets of the nodes, disjoint; a later <WeaponSetN> wins a node listed in two.
+    std::vector<uint16_t> ws[4];   // by set number, [0] unused
     for (const auto& [set, list] : d.weaponSets) {
         std::vector<uint16_t> ids = Intersect(ParseNodeList(list), sp.nodes);
-        const int other = set == 1 ? 2 : 1;
-        ws[other] = Minus(ws[other], ids);
+        for (int other = 1; other <= 3; ++other)
+            if (other != set) ws[other] = Minus(ws[other], ids);
         std::vector<uint16_t> merged;
         std::set_union(ws[set].begin(), ws[set].end(), ids.begin(), ids.end(), std::back_inserter(merged));
         ws[set] = std::move(merged);
     }
     sp.weaponSet1 = std::move(ws[1]);
     sp.weaponSet2 = std::move(ws[2]);
+    sp.weaponSet3 = std::move(ws[3]);
 
     // Attribute choices: subsets of the nodes, disjoint. Path of Building applies Str, then Dex, then
     // Int, so a node listed twice keeps the later attribute.
@@ -972,9 +967,8 @@ GroupSource SourceOf(std::string_view source) {
     return GroupSource::DefaultAttack;
 }
 
-// mainActiveSkill (1-based, into Path of Building's list of the group's active skills: every enabled gem
-// adds its GroupDraft::pobActives entries in gem order) -> BuildSkillGroup::mainActive (0-based among
-// ALL the group's non-support gems, Types.h). See PobImport.h "Skill groups".
+// GroupDraft::mainActive1 (into Path of Building's list of the group's active skills, GroupDraft::pobActives) ->
+// BuildSkillGroup::mainActive (among the group's non-support gems): PobImport.h, "The main skill".
 void FinishGroup(GroupDraft& d) {
     const std::vector<BuildGem>& gems = d.group.gems;
     int total = 0;
@@ -1059,8 +1053,6 @@ bool NinjaPart(std::string_view raw, std::string& out) {
         if (static_cast<unsigned char>(c) < 0x20 || c == 0x7F || c == '/' || c == '?' || c == '#') return false;
     return true;
 }
-
-// ---- input classification ----------------------------------------------------------------------
 
 bool IsIdChar(char c) {
     return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_' || c == '-';
@@ -1153,9 +1145,8 @@ std::string_view IdAfter(const std::vector<std::string_view>& sg, size_t k, bool
 
 Classified ClassifyLink(std::string_view t);
 
-// "<https://pobb.in/x>" (a link in angle brackets, as Discord writes one to suppress its preview) ->
-// the link inside; any other text unchanged. Only a known link is unwrapped, so "<PathOfBuilding2/>"
-// stays XML.
+// A known link in angle brackets -> the link inside; any other text unchanged, so "<PathOfBuilding2/>" stays
+// XML.
 std::string_view UnwrapAngleLink(std::string_view t) {
     if (t.size() < 3 || t.front() != '<' || t.back() != '>') return t;
     const std::string_view inner = Trim(t.substr(1, t.size() - 2));
@@ -1277,61 +1268,6 @@ Classified ClassifyLink(std::string_view t) {
 
 std::string DecodeFailureText(const std::string& e) { return e.empty() ? "the build could not be decoded" : e; }
 
-// DecodePobCode, plus `cutOff`: true when the decode failed only because the data ends early.
-bool DecodePobCodeImpl(std::string_view code, std::string& xml, std::string* error, bool* cutOff) {
-    xml.clear();
-    if (cutOff) *cutOff = false;
-    try {
-        const std::string_view t = Trim(code);
-        if (t.empty()) return Fail(error, "the code is empty");
-        if (t.size() > kMaxCodeChars) return Fail(error, "the code is too long (over 16 MiB)");
-        std::vector<uint8_t> bytes;
-        const B64Status b64 = DecodeB64(t, bytes);
-        if (b64 == B64Status::Cut) {
-            if (cutOff) *cutOff = true;
-            return Fail(error, "the code is incomplete (it looks cut off)");
-        }
-        if (b64 != B64Status::Ok || bytes.empty())
-            return Fail(error, "the code is not a Path of Building code (not valid base64; it may be cut off or mixed with other text)");
-        std::string text;
-        InflateStatus st;
-        if (LooksLikeZlib(bytes)) {
-            st = Inflate(bytes, MZ_DEFAULT_WINDOW_BITS, text);
-            if (st == InflateStatus::Corrupt) {
-                std::string raw;
-                if (Inflate(bytes, -MZ_DEFAULT_WINDOW_BITS, raw) == InflateStatus::Ok) {
-                    text = std::move(raw);
-                    st = InflateStatus::Ok;
-                }
-            }
-        } else {
-            st = Inflate(bytes, -MZ_DEFAULT_WINDOW_BITS, text);
-        }
-        if (st == InflateStatus::Truncated && cutOff) *cutOff = true;
-        switch (st) {
-        case InflateStatus::Ok: break;
-        case InflateStatus::TooLarge: return Fail(error, "the code expands to more than 16 MiB (refused)");
-        case InflateStatus::Truncated: return Fail(error, "the code is incomplete (it looks cut off)");
-        case InflateStatus::NoMemory: return Fail(error, "out of memory while decoding the code");
-        case InflateStatus::Corrupt:
-        default: return Fail(error, "the code is not a Path of Building code (its compressed data is damaged)");
-        }
-        if (!IsUtf8Text(text)) return Fail(error, "the code does not hold text (not UTF-8)");
-        xml = std::move(text);
-        return true;
-    } catch (const std::bad_alloc&) {
-        xml.clear();
-        if (cutOff) *cutOff = false;
-        return Fail(error, "out of memory while decoding the code");
-    } catch (...) {
-        xml.clear();
-        if (cutOff) *cutOff = false;
-        return Fail(error, "the code could not be decoded");
-    }
-}
-
-// ---- the XML document ----------------------------------------------------------------------------
-
 bool ParseXmlImpl(std::string_view xml, BuildData& out, std::string* error, const GemData* gems, std::vector<std::string>* warnings) {
     if (xml.size() > kMaxXmlBytes) return Fail(error, "the build XML is larger than 16 MiB");
     xml = StripBom(xml);
@@ -1350,7 +1286,7 @@ bool ParseXmlImpl(std::string_view xml, BuildData& out, std::string* error, cons
     bool itemsUseSecond = false;
 
     // At most kMaxSpecs trees are kept (the rest only counted); of the legacy root-level <Spec>s only
-    // the last one counts (each replaces the previous in Path of Building).
+    // the last one, as each replaces the previous in Path of Building.
     std::vector<SpecDraft> specDrafts, legacySpecDrafts;
     size_t droppedSpecs = 0, droppedItemDrafts = 0;
     const auto keepSpec = [&](SpecDraft&& d, bool fromRoot) {
@@ -1470,9 +1406,9 @@ bool ParseXmlImpl(std::string_view xml, BuildData& out, std::string* error, cons
                         sink = TextSink::Url;
                         sinkDepth = depth + 1;
                     }
-                } else if (name == "WeaponSet1" || name == "WeaponSet2") {
+                } else if (const int set = WeaponSetElement(name); set != 0) {
                     if (auto v = AttrOf(sc, "nodes"); v && spec.weaponSets.size() < kMaxListsPerSpec)
-                        spec.weaponSets.emplace_back(name == "WeaponSet1" ? 1 : 2, std::move(*v));
+                        spec.weaponSets.emplace_back(set, std::move(*v));
                 } else if (name == "Sockets") {
                     inSockets = !sc.selfClosing;
                 } else if (name == "Overrides") {
@@ -1486,7 +1422,7 @@ bool ParseXmlImpl(std::string_view xml, BuildData& out, std::string* error, cons
                     const int itemId = AttrInt(sc, "itemId", 0, kMaxItemId, 0);
                     if (node >= 0 && itemId > 0 && spec.sockets.size() < 4096) spec.sockets.emplace_back(static_cast<uint16_t>(node), itemId);
                 } else if (inOverrides && name == "AttributeOverride") {
-                    // 1.0 may give it <other id dn> children (attribute choices of another kind): not read.
+                    // Its <other id dn> children are not read (PobImport.h).
                     if (spec.strNodes.size() < kMaxListsPerSpec) {
                         if (auto v = AttrOf(sc, "strNodes")) spec.strNodes.push_back(std::move(*v));
                         if (auto v = AttrOf(sc, "dexNodes")) spec.dexNodes.push_back(std::move(*v));
@@ -1685,8 +1621,7 @@ bool ParseXmlImpl(std::string_view xml, BuildData& out, std::string* error, cons
         return known ? it->second : -1;
     };
 
-    // Trees: the <Tree>'s, else the last legacy root-level <Spec> (each one replaces the previous in
-    // Path of Building).
+    // Trees: the <Tree>'s, else the legacy root-level <Spec>.
     const bool fromRoot = specDrafts.empty() && !legacySpecDrafts.empty();
     const std::vector<SpecDraft>& drafts = fromRoot ? legacySpecDrafts : specDrafts;
     if (droppedSpecs) warn.Add(std::to_string(droppedSpecs) + " trees over the limit of " + std::to_string(kMaxSpecs) + " dropped");
@@ -1815,7 +1750,6 @@ bool Download(const HttpFn& http, const std::string& url, const std::atomic<bool
     HttpRequest get;
     get.url = url;
     h = http(get, kImportMaxBytes, kImportTimeoutMs, cancel);
-    if (h.status > 0) r.httpStatus = h.status;
     if (h.error == "cancelled" || IsCancelled(cancel)) {
         r.problem = ImportProblem::Cancelled;
         r.detail = "cancelled";
@@ -1906,8 +1840,6 @@ bool ImportNinjaCharacter(const Classified& c, const std::atomic<bool>* cancel, 
 
 } // namespace
 
-// ---- public ------------------------------------------------------------------------------------
-
 Classified ClassifyInput(std::string_view text) {
     try {
         return ClassifyImpl(text);
@@ -1942,37 +1874,50 @@ bool Base64UrlDecode(std::string_view text, std::vector<uint8_t>& out) {
     }
 }
 
-std::string Base64UrlEncode(const uint8_t* data, size_t size) {
-    static constexpr char kAlphabet[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+bool DecodePobCode(std::string_view code, std::string& xml, std::string* error) {
+    xml.clear();
     try {
-        if (!data || size == 0 || size > (SIZE_MAX / 4 - 4)) return {};
-        std::string out;
-        out.reserve((size + 2) / 3 * 4);
-        size_t i = 0;
-        for (; i + 3 <= size; i += 3) {
-            const uint32_t v = (static_cast<uint32_t>(data[i]) << 16) | (static_cast<uint32_t>(data[i + 1]) << 8) | data[i + 2];
-            out.push_back(kAlphabet[(v >> 18) & 63]);
-            out.push_back(kAlphabet[(v >> 12) & 63]);
-            out.push_back(kAlphabet[(v >> 6) & 63]);
-            out.push_back(kAlphabet[v & 63]);
+        const std::string_view t = Trim(code);
+        if (t.empty()) return Fail(error, "the code is empty");
+        if (t.size() > kMaxCodeChars) return Fail(error, "the code is too long (over 16 MiB)");
+        std::vector<uint8_t> bytes;
+        const B64Status b64 = DecodeB64(t, bytes);
+        if (b64 == B64Status::Cut) return Fail(error, "the code is incomplete (it looks cut off)");
+        if (b64 != B64Status::Ok || bytes.empty())
+            return Fail(error, "the code is not a Path of Building code (not valid base64; it may be cut off or mixed with other text)");
+        std::string text;
+        InflateStatus st;
+        if (LooksLikeZlib(bytes)) {
+            st = Inflate(bytes, MZ_DEFAULT_WINDOW_BITS, text);
+            if (st == InflateStatus::Corrupt) {
+                std::string raw;
+                if (Inflate(bytes, -MZ_DEFAULT_WINDOW_BITS, raw) == InflateStatus::Ok) {
+                    text = std::move(raw);
+                    st = InflateStatus::Ok;
+                }
+            }
+        } else {
+            st = Inflate(bytes, -MZ_DEFAULT_WINDOW_BITS, text);
         }
-        if (size - i == 1) {
-            const uint32_t v = static_cast<uint32_t>(data[i]) << 16;
-            out.push_back(kAlphabet[(v >> 18) & 63]);
-            out.push_back(kAlphabet[(v >> 12) & 63]);
-        } else if (size - i == 2) {
-            const uint32_t v = (static_cast<uint32_t>(data[i]) << 16) | (static_cast<uint32_t>(data[i + 1]) << 8);
-            out.push_back(kAlphabet[(v >> 18) & 63]);
-            out.push_back(kAlphabet[(v >> 12) & 63]);
-            out.push_back(kAlphabet[(v >> 6) & 63]);
+        switch (st) {
+        case InflateStatus::Ok: break;
+        case InflateStatus::TooLarge: return Fail(error, "the code expands to more than 16 MiB (refused)");
+        case InflateStatus::Truncated: return Fail(error, "the code is incomplete (it looks cut off)");
+        case InflateStatus::NoMemory: return Fail(error, "out of memory while decoding the code");
+        case InflateStatus::Corrupt:
+        default: return Fail(error, "the code is not a Path of Building code (its compressed data is damaged)");
         }
-        return out;
+        if (!IsUtf8Text(text)) return Fail(error, "the code does not hold text (not UTF-8)");
+        xml = std::move(text);
+        return true;
+    } catch (const std::bad_alloc&) {
+        xml.clear();
+        return Fail(error, "out of memory while decoding the code");
     } catch (...) {
-        return {};
+        xml.clear();
+        return Fail(error, "the code could not be decoded");
     }
 }
-
-bool DecodePobCode(std::string_view code, std::string& xml, std::string* error) { return DecodePobCodeImpl(code, xml, error, nullptr); }
 
 bool ParsePobXml(std::string_view xml, BuildData& out, std::string* error, const GemData* gems, std::vector<std::string>* warnings) {
     out = BuildData{};
@@ -2029,13 +1974,13 @@ int ClassIdFromLegacy(std::string_view treeVersion, int legacyClassId) {
     const std::string_view v = treeVersion.empty() ? std::string_view("0_1") : treeVersion;
     for (const LegacyClasses& m : kLegacyClassMaps)
         if (m.version == v) return legacyClassId < 8 ? m.classByIndex[legacyClassId] : -1;
-    // From 0_4 on the attribute is the integerId: a version of the table knows its classes.
+    // From 0_4 on the attribute is taken as the integerId (PobImport.h); this version's classes are known.
     if (const VersionAscendancies* row = VersionRow(v)) {
         for (const AscendancyList& l : row->classes)
             if (l.classId >= 1 && l.classId == legacyClassId) return legacyClassId;
         return -1;
     }
-    // A newer tree than this table knows: the attribute is the integerId (as from 0_4 on).
+    // A newer tree than the table: any id, its classes are not known.
     return (legacyClassId >= 1 && legacyClassId <= 255) ? legacyClassId : -1;
 }
 
@@ -2084,7 +2029,7 @@ ImportResult ImportFromText(std::string_view text, const std::atomic<bool>* canc
         case InputKind::PobCode: {
             r.source = "PoB code";
             std::string xml;
-            if (!DecodePobCodeImpl(t, xml, &err, nullptr)) return fail(ImportProblem::Decode, DecodeFailureText(err));
+            if (!DecodePobCode(t, xml, &err)) return fail(ImportProblem::Decode, DecodeFailureText(err));
             if (!ParsePobXml(xml, r.build, &err, gems, &r.warnings)) return fail(ImportProblem::Parse, err);
             break;
         }

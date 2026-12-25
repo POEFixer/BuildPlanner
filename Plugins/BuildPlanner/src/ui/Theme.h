@@ -1,9 +1,7 @@
 #pragma once
-// BuildPlanner - colours and drawing helpers. The overlays and the settings tabs both call the
-// signatures below.
+// Theme.h - the plugin's colours and the drawing helpers the overlays and the settings tabs share: rarity
+// and gem colours, chips, badges, marks and the measured card drawn on the game.
 // BP_TESTS_EXCLUDE: ImGui; not built into tests/.
-// Theme.h - the plugin's colours and the drawing helpers every overlay and tab shares:
-// rarity and gem colours, chips, badges, marks and the measured card drawn on the game. Header-only.
 //
 // Rules: every size derives from ImGui::GetFontSize() (Em()) and measured text, never a fixed pixel
 // column. Helpers that take an ImDrawList draw in the list's coordinates (game client pixels for the
@@ -57,8 +55,8 @@ inline constexpr ImU32 kRule = IM_COL32(255, 255, 255, 40);             // the t
 inline constexpr ImU32 kUnderlay = IM_COL32(0, 0, 0, 150);              // dark stroke under rings and lines
 inline constexpr ImU32 kSetOne = IM_COL32(0xFF, 0x9C, 0x8C, 255);       // Weapon Set I badge (the game's red, pale)
 inline constexpr ImU32 kSetTwo = IM_COL32(0x9C, 0xE8, 0x8C, 255);       // Weapon Set II badge (the game's green, pale)
+inline constexpr ImU32 kSetThree = IM_COL32(0x8C, 0xC4, 0xFF, 255);     // Weapon Set III badge (a pale blue)
 
-// Item rarity colours.
 inline ImU32 RarityColor(Rarity r) {
     switch (r) {
     case Rarity::Magic: return IM_COL32(0x88, 0x88, 0xFF, 255);
@@ -70,7 +68,7 @@ inline ImU32 RarityColor(Rarity r) {
     }
 }
 
-// Gem colours by attribute; None = neutral.
+// By the gem's attribute; None = neutral.
 inline ImU32 GemColor(Attr a) {
     switch (a) {
     case Attr::Str: return IM_COL32(0xC8, 0x55, 0x3D, 255);
@@ -81,10 +79,10 @@ inline ImU32 GemColor(Attr a) {
     }
 }
 
-// The letter badge colour of an attribute choice (S red, D green, I blue).
+// An attribute choice: S red, D green, I blue.
 inline ImU32 AttrColor(Attr a) { return GemColor(a); }
 
-// The colour of one mod line by its ModTag bits.
+// One mod line by its ModTag bits.
 inline ImU32 ModLineColor(uint32_t tags) {
     if (tags & (kModEnchant | kModRune)) return kEnchant;
     if (tags & kModCrafted) return kCrafted;
@@ -103,15 +101,13 @@ inline ImU32 Opaque(ImU32 color) { return color | IM_COL32_A_MASK; }
 
 // ---- sizes ----
 inline float Em() { return ImGui::GetFontSize(); }   // the unit of every size here
-// The game's side panels (the inventory at the right edge of the client, the Skills panel at the left)
-// are about 0.62 x the client height wide at every client size (measured on the 0.5.5 client: the
-// inventory measures 369.75 of 600 and 498.55 of 809). A little more, so that nothing lands on its
-// edge. Used ONLY where the panel's own rectangle is not known: the readers give the real one
-// (GearFrame::panel, SkillsFrame::panel) whenever the panel was found.
+// The game's side panels (the inventory at the right edge of the client, the Skills panel at the left) are
+// about 0.62 x the client height wide at every client size (0.5.5 client: 369.75 of 600, 498.55 of 809). A
+// little more, so that nothing lands on the edge. Used ONLY where the panel's own rectangle is not known:
+// the readers give the real one (GearFrame::panel, SkillsFrame::panel) whenever the panel was found.
 inline constexpr float kSidePanelWidthPerHeight = 0.63f;
 // A font size of `scale` em in whole pixels (fractional sizes blur the glyphs).
 inline float FontPx(float scale = 1.0f) { return std::max(8.0f, PluginUi::SnapPx(Em() * scale)); }
-inline ImVec2 ToIm(Vec2 v) { return ImVec2(v.x, v.y); }
 
 // ---- untrusted text ----
 // Names come from a pasted build: a card, a chip or a window row never grows past its place for them.
@@ -144,11 +140,11 @@ inline std::string FitText(std::string_view text, float maxWidth) {
 }
 
 // ---- marks ----
-// tick   matches the build (a slot's item, a socket's support)         green
-// dot    differs / missing (a slot whose item is not the build's)      amber
-// arrow  the build uses another tier of this support ("Other tier")       amber
-// cross  this support is not in the build                              red
-// plus   a support of the build the skill does not have yet ("Add")    amber
+// tick   green   matches the build (a slot's item, a socket's support)
+// dot    amber   differs / missing (a slot whose item is not the build's)
+// arrow  amber   the build uses another tier of this support
+// cross  red     this support is not in the build
+// plus   amber   a support of the build the skill does not have yet
 enum class Mark : uint8_t { None = 0, Tick, Dot, Arrow, Cross, Plus };
 
 inline ImU32 MarkColor(Mark m) {
@@ -163,8 +159,8 @@ inline ImU32 MarkColor(Mark m) {
     }
 }
 
-// The mark's strokes alone, inside a circle of `radius` around `centre` (no disc): inside chips and
-// card rows, where the ground is already dark.
+// The mark's strokes alone, inside a circle of `radius` around `centre`: inside chips and card rows, where
+// the ground is already dark.
 inline void DrawMarkGlyph(ImDrawList* dl, const ImVec2& centre, float radius, Mark mark, ImU32 color) {
     if (!dl || mark == Mark::None || !(radius > 0.0f)) return;
     const ImVec2 c = centre;
@@ -247,9 +243,6 @@ inline void DrawMarkChip(ImDrawList* dl, const ImVec2& pos, const char* text, Im
     }
     dl->AddText(ImVec2(PluginUi::SnapPx(textLeft), PluginUi::SnapPx(a.y + (size.y - t.y) * 0.5f)), color, text);
 }
-inline void DrawChip(ImDrawList* dl, const ImVec2& pos, const char* text, ImU32 color, float fillAlpha = 0.22f) {
-    DrawMarkChip(dl, pos, text, color, Mark::None, fillAlpha);
-}
 
 // A badge: a dark disc outlined in `color` with a short centred text ("3", "II", "S").
 // `scale` multiplies the font size (step 1 uses a larger badge).
@@ -280,44 +273,13 @@ inline void DrawSolidBadge(ImDrawList* dl, const ImVec2& centre, const char* tex
     dl->AddText(font, fs, ImVec2(PluginUi::SnapPx(c.x - t.x * 0.5f), PluginUi::SnapPx(c.y - t.y * 0.5f)), IM_COL32(10, 12, 16, 255), text);
 }
 
-// The radius of a mark drawn on an element of the game (an equipment slot, a gem socket): `share` of
-// the element's shorter side, so that it follows the game's own scale; never larger than the text
-// beside it would make it, whatever the font scale.
+// The radius of a mark drawn on an element of the game (an equipment slot, a gem socket): `share` of the
+// element's shorter side, so that it follows the game's own scale, capped by the font size.
 inline float MarkRadiusOn(const Rect& element, float share) {
     return std::max(3.0f, std::min(std::min(element.w, element.h) * share, Em() * 0.45f));
 }
 
-// Marks, each on a dark disc so they read on any ground; `radius` is the disc's radius (see Mark).
-// DrawRing is a plain circle outline, not a mark.
-inline void DrawTick(ImDrawList* dl, const ImVec2& centre, float radius, ImU32 color = kGood) {
-    if (!dl) return;
-    const ImVec2 c = PluginUi::SnapPx(centre);
-    DrawDisc(dl, c, radius, color);
-    DrawMarkGlyph(dl, c, radius, Mark::Tick, color);
-}
-inline void DrawDot(ImDrawList* dl, const ImVec2& centre, float radius, ImU32 color = kWarn) {
-    if (!dl) return;
-    const ImVec2 c = PluginUi::SnapPx(centre);
-    DrawDisc(dl, c, radius, color);
-    DrawMarkGlyph(dl, c, radius, Mark::Dot, color);
-}
-inline void DrawArrowUp(ImDrawList* dl, const ImVec2& centre, float radius, ImU32 color = kWarn) {
-    if (!dl) return;
-    const ImVec2 c = PluginUi::SnapPx(centre);
-    DrawDisc(dl, c, radius, color);
-    DrawMarkGlyph(dl, c, radius, Mark::Arrow, color);
-}
-inline void DrawCross(ImDrawList* dl, const ImVec2& centre, float radius, ImU32 color = kBad) {
-    if (!dl) return;
-    const ImVec2 c = PluginUi::SnapPx(centre);
-    DrawDisc(dl, c, radius, color);
-    DrawMarkGlyph(dl, c, radius, Mark::Cross, color);
-}
-inline void DrawRing(ImDrawList* dl, const ImVec2& centre, float radius, ImU32 color = kBad, float thickness = 0.0f) {
-    if (!dl) return;
-    dl->AddCircle(PluginUi::SnapPx(centre), radius, color, 0, thickness > 0.0f ? thickness : std::max(1.5f, Em() * 0.12f));
-}
-// A ring on the game picture: the same circle over a dark stroke, so it reads on bright art too.
+// A ring on the game picture: the circle over a dark stroke, so it reads on bright art too.
 inline void DrawRingOutlined(ImDrawList* dl, const ImVec2& centre, float radius, ImU32 color, float thickness) {
     if (!dl) return;
     dl->AddCircle(centre, radius, WithAlpha(kUnderlay, static_cast<float>((color >> IM_COL32_A_SHIFT) & 0xFF) / 255.0f), 0, thickness + 2.0f);
@@ -334,43 +296,31 @@ inline ImVec2 ClampToClient(ImVec2 pos, const ImVec2& size, float clientW, float
     return PluginUi::SnapPx(pos);
 }
 
-// Where to put a box next to a rectangle it must not cover (the game's tooltip, a slot, a socket):
-// left of it when there is room, else right of it, else below it, else above it; then clamped.
-inline ImVec2 PlaceBeside(const Rect& avoid, const ImVec2& size, float clientW, float clientH) {
-    const float gap = PluginUi::SnapPx(Em() * 0.4f);
-    ImVec2 pos;
-    if (avoid.x - gap - size.x >= 0.0f) pos = ImVec2(avoid.x - gap - size.x, avoid.y);
-    else if (avoid.Right() + gap + size.x <= clientW) pos = ImVec2(avoid.Right() + gap, avoid.y);
-    else if (avoid.Bottom() + gap + size.y <= clientH) pos = ImVec2(avoid.x, avoid.Bottom() + gap);
-    else pos = ImVec2(avoid.x, avoid.y - gap - size.y);
-    return ClampToClient(pos, size, clientW, clientH);
-}
-
 // Does the box (pos, size) touch `r`? A rect that is not ok touches nothing.
 inline bool Overlaps(const Rect& r, const ImVec2& pos, const ImVec2& size) {
     return r.ok && pos.x < r.Right() && pos.x + size.x > r.x && pos.y < r.Bottom() && pos.y + size.y > r.y;
 }
 
 // The box of the build item card the gear overlay drew in this frame's DrawUI (ok == false: none).
-// OverlayGear.cpp resets it at the start of its call and sets it when it draws the card; the Skills
-// panel overlay draws no socket mark and no card on top of it. One instance for the whole DLL.
+// OverlayGear.cpp resets it at the start of its call and sets it when it draws the card; the Skills panel
+// and Gemcutting overlays, which run after it, draw nothing on top of it. One instance for the whole DLL.
 inline Rect& HoverCardBox() {
     static Rect box;
     return box;
 }
 
-// The box of the "Build skills" window as it was drawn over the game in the LAST DrawUI (ok == false:
-// not shown, or shown outside the game: the host then draws it in a window of its own). In game
-// client pixels. SkillsWindow.cpp resets it at the start of its call and sets it when the window is
-// drawn; it runs after the three overlays, which draw no ring, mark or card on top of the window.
+// The box of the "Build skills" window over the game in the LAST DrawUI (ok == false: not shown, or shown
+// outside the game, where the host draws it in a window of its own), in game client pixels.
+// SkillsWindow.cpp resets it at the start of its call and sets it when the window is drawn; it runs after
+// the four overlays, which draw no ring, mark or card on top of the window.
 inline Rect& SkillsWindowBox() {
     static Rect box;
     return box;
 }
 
 // The box of the card the Gemcutting window overlay drew in this frame's DrawUI (ok == false: none).
-// OverlayGemcut.cpp resets it at the start of its call and sets it when it draws the card; its own
-// tile marks keep off it, and so does anything drawn after it that must not cover the card.
+// OverlayGemcut.cpp resets it at the start of its call and sets it when it places the card; its tile marks
+// keep off it.
 inline Rect& GemcutCardBox() {
     static Rect box;
     return box;
@@ -383,9 +333,9 @@ inline float InventoryLeft(const GearFrame& gear, float clientW, float clientH) 
     return gear.panel.ok ? gear.panel.x : clientW - clientH * kSidePanelWidthPerHeight;
 }
 // The column of cards the Skills panel overlay draws right beside the game's Skills panel
-// (OverlaySkills.cpp), from the panel's right edge and the x it must end before (the inventory
-// panel's left edge while that panel is open, else the client's right edge). ONE rule for the
-// overlay and for the "Build skills" window, whose default place keeps off the column.
+// (OverlaySkills.cpp), from the panel's right edge and the x it must end before (the inventory panel's left
+// edge while that panel is open, else the client's right edge). ONE rule for the overlay and for the "Build
+// skills" window, whose default place keeps off the column.
 struct SkillsColumn {
     float left = 0.0f;        // the cards' left edge
     float textWidth = 0.0f;   // the widest a card's text may be (Card's maxTextWidth)
@@ -410,7 +360,7 @@ struct Avoid {
     Rect rects[kMax];
     int count = 0;
 
-    // Adds a usable rectangle once (the three overlay frames report the same tooltip).
+    // Adds a usable rectangle once: the overlay frames report the same tooltip.
     void Add(const Rect& r) {
         if (!r.ok || !(r.w > 0.0f) || !(r.h > 0.0f) || count >= kMax) return;
         for (int i = 0; i < count; ++i) {
@@ -422,8 +372,6 @@ struct Avoid {
     void Add(const GameTooltip& t) {
         if (t.ok) Add(t.rect);
     }
-    bool Empty() const { return count == 0; }
-    // Does the box (pos, size) touch one of them?
     bool Hits(const ImVec2& pos, const ImVec2& size) const {
         for (int i = 0; i < count; ++i)
             if (Overlaps(rects[i], pos, size)) return true;
@@ -435,9 +383,9 @@ struct Avoid {
     }
 };
 
-// The tooltips the game shows this frame, from whichever overlay frame was read (all three apply the
-// same rule, GearReader.h ReadGameTooltip; a frame that was not read reports none), plus the hovered
-// equipment slot's own tooltip element (GearFrame::gameTooltip).
+// The tooltips the game shows this frame, from whichever overlay frame was read (they all apply the same
+// rule, GearReader.h ReadGameTooltip; a frame that was not read reports none), plus the hovered equipment
+// slot's own tooltip element (GearFrame::gameTooltip).
 inline Avoid GameTooltips(const TreePose& pose, const GearFrame& gear, const SkillsFrame& skills) {
     Avoid avoid;
     avoid.Add(pose.tooltip);
@@ -454,8 +402,7 @@ inline Avoid GameTooltips(const TreePose& pose, const GearFrame& gear, const Ski
 }
 
 // ---- names from the build ----
-// The same rules as the settings tabs (SettingsCommon.h sui::GemName / sui::CleanTitle), so that a
-// name reads the same on the game and on the page.
+// The settings tabs use the same rules (SettingsCommon.h sui::GemName / sui::CleanTitle).
 // A gem's name as shown: Path of Building names a few gems with a placeholder the game fills in
 // ("Spectre: {0}" is "Spectre: Bloodthief Wasp" in the game). The placeholder goes, with the
 // separator in front of it: "Spectre".
@@ -492,7 +439,7 @@ inline std::string TitleLabel(std::string_view title) {
 //   Card card(Em() * 22.0f);
 //   card.Caption("BUILD ITEM"); card.Line(name, RarityColor(r)); card.Separator(); card.Line(mod, kMod);
 //   const ImVec2 size = card.Size();
-//   card.Draw(dl, PlaceBeside(tooltip, size, w, h), opacity);
+//   card.Draw(dl, ClampToClient(at, size, w, h), opacity);
 class Card {
 public:
     // maxTextWidth: the widest a line may be before it wraps (pixels).
@@ -548,19 +495,14 @@ public:
     }
     // A coloured strip down the left edge (the item's rarity, the state of a passive).
     void Accent(ImU32 color) { m_accent = color; }
-    // Cards of one column share a width.
-    void MinTextWidth(float width) {
-        m_minWidth = std::min(width, m_maxWidth);
-        m_measured = false;
-    }
-    // The card's outer size, padding included. Measured once (rows added later re-measure).
+    // The card's outer size, padding included (cached until a row is added).
     ImVec2 Size() {
         Measure();
         const ImVec2 pad = PluginUi::PanelPadding();
         return ImVec2(PluginUi::SnapPx(m_width + pad.x * 2.0f), PluginUi::SnapPx(m_height + pad.y * 2.0f));
     }
 
-    // Draws the card with its top-left at `pos`. opacity = the panel's background opacity (0..1).
+    // `pos` = the card's top-left; `opacity` = the panel's background opacity (0..1).
     void Draw(ImDrawList* dl, const ImVec2& pos, float opacity) {
         if (!dl || m_rows.empty()) return;
         const ImVec2 size = Size();
@@ -664,7 +606,7 @@ private:
         if (m_measured) return;
         ImFont* font = ImGui::GetFont();
         const float rowGap = PluginUi::SnapPx(Em() * 0.12f);
-        m_width = m_minWidth;
+        m_width = 0.0f;
         m_height = 0.0f;
         for (Row& r : m_rows) {
             const float fs = FontPx(r.scale);
@@ -708,37 +650,17 @@ private:
     }
 
     std::vector<Row> m_rows;
-    float m_maxWidth = 0.0f, m_minWidth = 0.0f, m_width = 0.0f, m_height = 0.0f;
+    float m_maxWidth = 0.0f, m_width = 0.0f, m_height = 0.0f;
     ImU32 m_accent = 0;
     bool m_measured = false;
     bool m_indent = false;
 };
 
-// ---- ImGui-item helpers (settings tabs and the info window: they advance the layout) ----
+// ---- helpers of the settings tabs ----
 
-// A chip as an ImGui item (SameLine between chips while ChipFits says so).
-inline void Chip(const char* text, ImU32 color) {
-    const ImVec2 size = ChipSize(text);
-    const ImVec2 pos = ImGui::GetCursorScreenPos();
-    ImGui::Dummy(size);
-    if (ImGui::IsItemVisible()) DrawChip(ImGui::GetWindowDrawList(), pos, text, color);
-}
-// The same, led by a mark (Mark::None = a plain chip).
-inline void MarkChip(const char* text, ImU32 color, Mark mark) {
-    const ImVec2 size = MarkChipSize(text, mark);
-    const ImVec2 pos = ImGui::GetCursorScreenPos();
-    ImGui::Dummy(size);
-    if (ImGui::IsItemVisible()) DrawMarkChip(ImGui::GetWindowDrawList(), pos, text, color, mark);
-}
-// The right edge of the current line: take it BEFORE the first chip of a row, pass it to ChipFits.
+// The right edge of the current line: take it BEFORE the first item of a row, pass it to
+// sui::ChipFits / sui::SameLineIfFits (SettingsCommon.h).
 inline float LineRight() { return ImGui::GetCursorScreenPos().x + ImGui::GetContentRegionAvail().x; }
-// true when a chip with this text still fits right of the last item (call SameLine only then).
-inline bool ChipFits(const char* text, float lineRight) {
-    return ImGui::GetItemRectMax().x + ImGui::GetStyle().ItemSpacing.x + ChipSize(text).x <= lineRight;
-}
-inline bool MarkChipFits(const char* text, Mark mark, float lineRight) {
-    return ImGui::GetItemRectMax().x + ImGui::GetStyle().ItemSpacing.x + MarkChipSize(text, mark).x <= lineRight;
-}
 // A small colour dot as an ImGui item, vertically centred on a text line (a gem's colour).
 inline void ColorDot(ImU32 color) {
     const float h = ImGui::GetTextLineHeight();
@@ -746,15 +668,6 @@ inline void ColorDot(ImU32 color) {
     ImGui::Dummy(ImVec2(h * 0.7f, h));
     if (ImGui::IsItemVisible())
         ImGui::GetWindowDrawList()->AddCircleFilled(ImVec2(pos.x + h * 0.35f, pos.y + h * 0.5f), h * 0.28f, color, 12);
-}
-// A mark as an ImGui item of one text line's height (a tick after a skill the character has).
-inline void MarkItem(Mark mark) {
-    const float h = ImGui::GetTextLineHeight();
-    const ImVec2 pos = ImGui::GetCursorScreenPos();
-    ImGui::Dummy(ImVec2(h, h));
-    if (ImGui::IsItemVisible())
-        DrawMarkGlyph(ImGui::GetWindowDrawList(), ImVec2(PluginUi::SnapPx(pos.x + h * 0.5f), PluginUi::SnapPx(pos.y + h * 0.5f)), h * 0.5f, mark,
-                      MarkColor(mark));
 }
 
 } // namespace bp::theme

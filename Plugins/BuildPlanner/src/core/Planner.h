@@ -1,18 +1,20 @@
 #pragma once
-// BuildPlanner - the passive planner
 // Planner.h - compares the character's passives with the build's tree and decides the ORDER in which
-// the missing points should be taken. Pure and deterministic: the same input gives the
-// same plan, bit for bit. No SDK, no ImGui. The algorithm is POE1 PassiveTreePlanner's
-// with the PoE2 changes below.
+// the missing points should be taken. Pure and deterministic: the same input gives the same plan, bit
+// for bit. No SDK, no ImGui.
 //
 // States, per tree node:
-//   Ok       allocated and in the build, the same way               (optional dim gold ring)
-//   Missing  in the build, not allocated                            (green, numbered in order)
-//   Wrong    allocated, not in the build                            (red: refund it)
+//   Ok       allocated and in the build, the same way
+//   Missing  in the build, not allocated
+//   Wrong    allocated, not in the build: refund it
 //   Adjust   allocated and in the build, but with another weapon set, another attribute or another
-//            pick of a variant-choice passive than the build (orange); Plan::adjustBits says which
-// Never given a state: kNodeOnlyImage nodes, class start nodes, unknown ids. The ascendancy START
-// node is always Ok and never a step (the game does not list it as allocated).
+//            pick of a variant-choice passive than the build; Plan::adjustBits says which
+// Never given a state: kNodeOnlyImage nodes, class start nodes, unknown ids, and the quest-reward
+// passives of the game list (PassiveTree::game), whether or not the tree data has a node for them: they
+// come with their quests, cost no point and have no link, so there is nothing to order or refund, and
+// they are no unknown ids either. An ascendancy START node is never a step and never counted (the game
+// does not list it as allocated); it is Ok when the build or the character lists it or any node of its
+// ascendancy has a state, so that the lines from it get a colour.
 //
 // Order (main tree; the ascendancy is ordered the same way on its own, from its start node):
 //   1. reached R = the character's allocated main-tree nodes + the root class start node: the class
@@ -21,41 +23,48 @@
 //      Pathfinder's "Path of the X" option links into the main tree next to another class's start.
 //   2. objectives = missing notables, keystones and jewel sockets (in the ascendancy: notables).
 //   3. repeat: among objectives reachable from R by walking only through MISSING nodes, pick the one
-//      with the lowest (tier, cost, travel, node id): tier = index of the first EARLIER tree of the
-//      build that contains it (0 when tiers are off or none does), cost = missing nodes on its
-//      shortest path including itself, travel = how many of those are in NO earlier tree. Append
-//      that path in walking order, add it to R.
-//   4. then the missing non-objective nodes still reachable, breadth-first from R (ties by node id).
+//      with the lowest (tier, cost, travel, node id): tier = the 1-based index of the first EARLIER tree
+//      of the build that contains it; an objective in none (or with tiers off) sorts after every tiered
+//      one, and its PlanStep::tier is 0. cost = the points its shortest path costs, itself included;
+//      travel = how many nodes of that path are in NO earlier tree. Append that path in walking order,
+//      add it to R.
+//   4. then the missing non-objective nodes still reachable, breadth-first from R (ties by node id). A
+//      step of this rule that opens a gate sends the order back to rule 3.
 //   5. the rest cannot be reached through missing nodes alone: appended in node-id order with
 //      reachable = false.
-// PoE2 rules on top: a kNodeMultipleChoiceOption node is reachable only once its choiceParent is
-// in R (or an earlier step); a kNodeConstrained node only once every one of its unlockNodes is; a
-// kNodeVariantRequired node (1.0: Master at Arms' warband passives) only once its requiredVariantNode
-// is, and only while that node's pick (the character's where the game reports one, else
-// Plan::wantVariant) is its requiredVariant (0 = any pick): the game does not offer it otherwise. For
-// these gates every allocated node counts, whatever its part of the tree: an Oracle's hidden main-tree
-// paths wait for an ascendancy notable, and stay unreachable (rule 5) until the character has it. A
-// step of rule 4 that opens a gate sends the order back to rule 3.
-// Nodes that cost no point (Node::CostsPoint() false: kNodeFreeAllocate nodes and the options of a
-// multiple-choice node, as in Path of Building's CountAllocNodes) are steps like any other, but they
-// are not counted as points: the ordering key `cost` of rule 3 and ObjectiveRow::cost count only
-// nodes that cost a point, ObjectiveRow::freeSteps and Plan::freeSteps count the others. A
-// Pathfinder's or a Gemling Legionnaire's chosen option therefore never makes the plan ask for more
-// ascendancy points than the game gives.
-// Weapon sets: the ordinary tree, Weapon Set I and Weapon Set II are separate pathing graphs (Path of
-// Building's CanPathThroughAllocMode). Every walk of rules 3 and 4 enters a node only from an ordinary
-// node or one of the node's own set (the character's set where allocated, Plan::wantSet where
-// missing): a Set II node is never taken through a Set I node, an ordinary node never through a
-// weapon-set node. A node without such a connector is left to rule 5.
 // Every reachable step is adjacent to R or an earlier step, through a link its weapon set may use: a
 // valid allocation sequence. Steps are never duplicated.
+//
+// Gates: a kNodeMultipleChoiceOption node is reachable only once its choiceParent is in R (or an earlier
+// step); a kNodeConstrained node only once every one of its unlockNodes is; a kNodeVariantRequired node
+// (Master at Arms' warband passives) only once its requiredVariantNode is, and only while that node's
+// pick (the character's where the game reports one, else Plan::wantVariant) is its requiredVariant (0 =
+// any pick): the game does not offer it otherwise. For these gates every allocated node counts, whatever
+// its part of the tree: an Oracle's hidden main-tree paths wait for an ascendancy notable, and stay
+// unreachable (rule 5) until the character has it.
+//
+// Nodes that cost no point (Node::CostsPoint() false: kNodeFreeAllocate nodes and the options of a
+// multiple-choice node, as in Path of Building's CountAllocNodes) are steps like any other, but `cost` of
+// rule 3, ObjectiveRow::cost and the points needed leave them out (ObjectiveRow::freeSteps and
+// Plan::freeSteps count them): the plan never asks for more ascendancy points than the game gives.
+//
+// Weapon sets: the ordinary tree and each weapon set are separate pathing graphs (Path of Building's
+// PassiveSpec.lua CanPathThroughAllocMode). Every walk of rules 3 and 4 enters a node only from an
+// ordinary node or one of the node's own set (the character's set where allocated, Plan::wantSet where
+// missing; the root is ordinary): a Set II node is never taken through a Set I node, an ordinary node
+// never through a weapon-set node. A node without such a connector is left to rule 5. One exception: a
+// target that names no Weapon Set III passive may only be unable to (Types.h WeaponSet), so one it lists as
+// ordinary and the character took with that set paths as an ordinary one.
 //
 // Ids: every id of PlanInput (the target's nodes, the earlier trees, the character's list) is taken
 // through PassiveTree::IndexOf, so a variant id of a kNodeSwitchable node (TreeData.h) and its base
 // id are the same node. Two ids that resolve to one node count once.
 //
-// Threads: stateless; the App calls BuildPlan on the render thread (it takes well under a
-// millisecond; a timing test pins that).
+// A tree's nodes are BuildSpec::nodes and the option nodes it picks without listing them
+// (PickedOptionNodes).
+//
+// Threads: stateless; the App calls BuildPlan on the render thread, so it must stay cheap (a timing test
+// caps it at 5 ms in the unoptimized test build).
 #include <cstdint>
 #include <string>
 #include <vector>
@@ -70,8 +79,11 @@ enum class NodeState : uint8_t { None = 0, Ok, Missing, Wrong, Adjust };
 
 // Why a node is Adjust (bits of Plan::adjustBits).
 enum AdjustBit : uint8_t {
-    kAdjustWeaponSet = 1u << 0,   // allocated with another weapon set than the build wants (never for a
-                                  // passive taken with Weapon Set III, which the build data cannot name)
+    kAdjustWeaponSet = 1u << 0,   // allocated with another weapon set than the build wants. An ascendancy
+                                  // passive only where the build names a set for it (Master at Arms'
+                                  // "Weapon Mastery"; builds saved before Path of Building wrote it name
+                                  // none); never a passive taken with Weapon Set III when the build names
+                                  // no such passive
     kAdjustAttribute = 1u << 1,   // an attribute node whose chosen attribute differs from the build's (also:
                                   // the character picked a Pathfinder alternate there, Plan::haveVariant)
     kAdjustVariant = 1u << 2      // a kNodeVariantChoice node whose pick differs from the build's (main tree
@@ -193,6 +205,8 @@ struct Plan {
     int pointsNeeded = 0;                  // missing main-tree nodes that cost a point (missing - its free steps)
     int ascPointsNeeded = 0;               // missing ascendancy nodes that cost a point
     std::vector<uint16_t> unknownTarget;   // build ids the tree data does not know (older / newer tree?)
+    std::vector<uint16_t> removedTarget;   // of those, passives the game no longer has (PassiveTree::
+                                           // removedIds): here only, newer tree data cannot bring them
     std::vector<uint16_t> unknownAllocated;
     uint32_t rootNode = kNoIndex;          // the class start used as the root
     uint32_t ascStartNode = kNoIndex;      // the start node of the ordered ascendancy
@@ -200,7 +214,7 @@ struct Plan {
     bool Valid() const { return !state.empty(); }
 };
 
-// Never throws: bad input (null tree, null target) gives an empty Plan.
+// Never throws: bad input (null tree, null target) or an internal failure gives an empty Plan.
 Plan BuildPlan(const PlanInput& in);
 
 // Step numbers and objective rows derived from a plan (the overlay's numbers, the Passives tab's

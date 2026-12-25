@@ -1,18 +1,15 @@
-// BuildPlanner - the gear overlay
+// OverlayGear.cpp - gear hints on the game's inventory panel: a corner mark on every equipment slot the build has
+// an item for, and the "build item" card for the hovered slot.
 // BP_TESTS_EXCLUDE: ImGui + the plugin SDK; not built into tests/.
-// OverlayGear.cpp - gear hints on the game's inventory panel: a corner mark on every
-// equipment slot the build has an item for, and the "build item" card for the hovered slot.
 //
-// Nothing here is drawn on a tooltip of the game (GearReader.h GearFrame::tooltip: an item's, or a
-// gem's that the Skills panel opened over the inventory; theme::Avoid): a mark under one is left out,
-// and the card goes into a free REGION of the client: beside the tooltip, never on it and never on the
-// hovered slot. The regions are tried in the order the contract names; when the card fits in none of
-// them whole, it is rebuilt narrower / with fewer mod lines for the one that keeps the most; when not
-// even the bare card fits beside the tooltip and the slot, no card is drawn (the slot's mark stays).
+// Nothing here is drawn on a tooltip of the game (theme::Avoid; also a gem's that the Skills panel opened over the
+// inventory): a mark under one is left out, and the card goes into a free REGION of the client, never on a tooltip
+// and never on the hovered slot. When the card fits in no region whole, it is rebuilt narrower / with fewer mod
+// lines for the one that keeps the most; when not even the bare card fits, no card is drawn (the mark stays).
 //
-// Order of one frame: the card is PLACED first, then the marks are drawn, then the card. A mark of
-// another slot that lies under the card is left out: the card is translucent (Settings::cardOpacity)
-// and the mark would show through its text.
+// Order of one frame: the card is PLACED first, then the marks are drawn, then the card. A mark of another slot
+// that lies under the card is left out: the card is translucent (Settings::cardOpacity) and the mark would show
+// through its text.
 #include "GearShown.h"
 #include "Theme.h"
 #include "Ui.h"
@@ -47,8 +44,7 @@ Mark MarkOf(SlotMatch match) {
     }
 }
 
-// The build item card. `modBudget` caps the implicit + explicit lines; what is cut is counted in
-// one "+n more lines" row.
+// `modBudget` caps the implicit + explicit lines; what is cut is counted in one "+n more lines" row.
 void BuildCard(Card& card, const BuildItem& item, GearSlot slot, const SlotAdvice& advice, int modBudget) {
     const ImU32 rarity = theme::RarityColor(item.rarity);
     card.Accent(rarity);
@@ -93,12 +89,14 @@ void BuildCard(Card& card, const BuildItem& item, GearSlot slot, const SlotAdvic
     card.Separator();
     switch (advice.match) {
     case SlotMatch::Match:
-        // A rare or magic item matches by its base type: under another name it is "the same base",
-        // as the Gear tab says it (shown::SameBaseOnly), never "this item". The slot's tick stays.
-        if (shown::SameBaseOnly(item, advice.match, advice.equipped))
-            card.MarkLine(Mark::Tick, I18n::TrF("ov_gear_same_base", {{"name", theme::Shortened(advice.equipped, kMaxNameBytes)}}), theme::kGood);
+        // A rare or magic item under another name is "the same base", never "this item"; the slot's tick
+        // stays.
+        if (shown::SameBaseOnly(item, advice.match, advice.matched))
+            card.MarkLine(Mark::Tick, I18n::TrF("ov_gear_same_base", {{"name", theme::Shortened(advice.matched, kMaxNameBytes)}}), theme::kGood);
         else
             card.MarkLine(Mark::Tick, I18n::Tr("ov_gear_worn"), theme::kGood);
+        // A ring or charm of the build in another slot of its kind: the hovered slot holds something else.
+        if (advice.wornIn != slot) card.Small(I18n::TrF("gear_other_slot", {{"slot", GearSlotText(advice.wornIn)}}));
         break;
     case SlotMatch::Differs:
         if (!advice.equipped.empty()) card.MarkLine(Mark::Dot, I18n::TrF("ov_gear_equipped", {{"name", theme::Shortened(advice.equipped, kMaxNameBytes)}}), theme::kWarn);
@@ -157,8 +155,8 @@ struct Region {
     }
 };
 
-// Builds the card for the hovered slot and finds its place: `out` and `at` are set, and
-// theme::HoverCardBox(), when a place was found. Nothing is drawn here (DrawGear draws it last).
+// Builds the card for the hovered slot and finds its place: `out`, `at` and theme::HoverCardBox() are set when
+// one was found. Nothing is drawn here.
 void PlaceHoverCard(App& app, const BuildItem& item, GearSlot slot, const SlotAdvice& advice, const Rect& slotRect,
                     const theme::Avoid& tips, std::optional<Card>& out, ImVec2& at) {
     const OverlayFrame& f = app.Frame();
@@ -166,9 +164,9 @@ void PlaceHoverCard(App& app, const BuildItem& item, GearSlot slot, const SlotAd
     const float w = f.clientW, h = f.clientH;
     const float m = PluginUi::SnapPx(Em() * 0.25f), gap = PluginUi::SnapPx(Em() * 0.4f);
 
-    // The regions, in the order of the contract (GearReader.h GearFrame::gameTooltip). The first
-    // `primary` of them are the contract's places; the rest is used only when the card does not fit
-    // there even without its mod lines.
+    // The regions, in the order of the contract (GearReader.h GearFrame::gameTooltip). The first `primary` of
+    // them are the contract's places; the rest is used only when the card does not fit there even without its mod
+    // lines.
     Region regions[kMaxRegions];
     int count = 0, primary = 0;
     // The tooltip the card goes beside: the hovered item's own, else whatever tooltip the game shows.
@@ -189,8 +187,8 @@ void PlaceHoverCard(App& app, const BuildItem& item, GearSlot slot, const SlotAd
         regions[count++] = Region{m, slotRect.Bottom() + gap, w - m, h - m, slotRect.x, slotRect.Bottom() + gap};
         primary = count;
     }
-    // No region reaches a tooltip of the game or the hovered slot. `clear` also stays off our own
-    // "Build skills" window: tried first, for the whole card only.
+    // Carved: no region reaches a tooltip of the game or the hovered slot. `clear` also stays off our own "Build
+    // skills" window: tried first, for the whole card only.
     Region clear[kMaxRegions];
     const Rect window = theme::SkillsWindowBox();
     for (int i = 0; i < count; ++i) {
@@ -200,7 +198,7 @@ void PlaceHoverCard(App& app, const BuildItem& item, GearSlot slot, const SlotAd
         clear[i].Carve(window, gap);
     }
 
-    // The callers return right after: the card is theirs no longer.
+    // Hands the card over: the callers return right after.
     const auto draw = [&](Card& card, const Region& region) {
         const ImVec2 size = card.Size();
         at = region.Place(size);
@@ -224,8 +222,8 @@ void PlaceHoverCard(App& app, const BuildItem& item, GearSlot slot, const SlotAd
         }
         return false;
     };
-    // The card cut to a region of [from, to): narrower lines, fewer mod lines. The region that keeps
-    // the most mod lines wins, the earlier one on a tie. false when not even the bare card fits.
+    // The card cut to a region of [from, to): narrower lines, fewer mod lines. The region that keeps the most mod
+    // lines wins, the earlier one on a tie. false when not even the bare card fits.
     const auto cut = [&](int from, int to) {
         int best = -1, bestBudget = -1;
         for (int i = from; i < to; ++i) {
@@ -270,7 +268,6 @@ void PlaceHoverCard(App& app, const BuildItem& item, GearSlot slot, const SlotAd
         return true;
     };
 
-    // Fail closed: when it fits nowhere beside the tooltip and the slot, there is no card this frame.
     if (whole(clear, 0, primary) || whole(regions, 0, primary) || cut(0, primary) || whole(clear, primary, count) ||
         whole(regions, primary, count) || cut(primary, count))
         return;
@@ -289,13 +286,10 @@ void DrawGear(App& app) {
     if (!dl || !(f.clientW > 0.0f) || !(f.clientH > 0.0f)) return;
 
     if (!f.DrawGear()) {
-        // Fail closed, and say why while the panel is open: only for the problem that stays (a patch
-        // moved an offset), never for a read that is retried in a moment. Neither the slots nor the
-        // panel's rectangle are known here, so the line sits left of where the inventory panel is
-        // anchored (the right edge of the client, theme::kSidePanelWidthPerHeight).
-        // Only NoSlots can show: with GearProblem::NoPanel the reader has no panel whose
-        // visible bit it could read, so the inventory never counts as open; that cause shows only in
-        // the Diagnostics card.
+        // Fail closed, and say why while the panel is open: only for the problem that stays (a patch moved an
+        // offset), never for a read that is retried in a moment. Only NoSlots can: with GearProblem::NoPanel the
+        // inventory never counts as open, so that cause shows only in the Diagnostics card. Neither the slots nor the
+        // panel's rectangle are known here: the line sits left of where the panel is anchored.
         const GearProblem problem = f.gear->problem;
         if (!f.gear->found && problem == GearProblem::NoSlots) {
             const char* text = GearProblemText(problem);
@@ -338,8 +332,8 @@ void DrawGear(App& app) {
             if (mark == Mark::None || !r.ok || !(r.w > 0.0f) || !(r.h > 0.0f)) continue;
             const float radius = theme::MarkRadiusOn(r, 0.2f);
             const ImVec2 centre(r.Right() - radius - inset, r.y + radius + inset);
-            // No mark on a tooltip of the game (an item's covers the slots left of the hovered one, a
-            // gem's from the Skills panel the top of the inventory), nor under our own window or card.
+            // A tooltip of an item covers the slots left of the hovered one, a gem's from the Skills panel the top
+            // of the inventory.
             if (tips.HitsDisc(centre, radius + 1.0f) || own.HitsDisc(centre, radius)) continue;
             theme::DrawMark(dl, centre, radius, mark);
         }

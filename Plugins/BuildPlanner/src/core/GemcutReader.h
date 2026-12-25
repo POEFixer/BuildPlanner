@@ -18,23 +18,24 @@
 // sets its visible bit; closing clears it and the object stays with stale members, so nothing but its
 // visible bit is read while it is closed. The controller UI has no such windows: there the reader finds
 // nothing (NoWindow).
-// Identity (fail closed; the skill and spirit windows never pass): the window is a direct child of the
-// GameUI, [W + gemcutPlanCombo] is an element named "BuildPlannerComboBox" (control name, locale-free)
-// whose parent is [W + gemcutPlanButton], and that button's parents reach W within 4 steps. The skill
-// and spirit gem windows build such a combo box too, under the same kind of parent chain, but hold no
-// pointer to it at gemcutPlanCombo: that member alone tells the support window today. So the tile index
-// checks the window a second time: most of its tiles must be SUPPORT gems (a gem Id whose last part
-// starts with "Support"); a window whose tiles are not is refused for the rest of the area (NoWindow)
-// and the discovery passes it over. A slot that does not pass: the GameUI's children (at most 512) are
-// searched once per discovery attempt for the one that does (foundBySearch); none -> NoWindow, retried
-// by the RetryTimer (500 ms, 2 s after ten).
+// Identity (fail closed): the window is a direct child of the GameUI, [W + gemcutPlanCombo] is an element
+// named "BuildPlannerComboBox" (control name, locale-free) whose parent is [W + gemcutPlanButton], and that
+// button's parents reach W within 4 steps. The skill and spirit gem windows build such a combo box too,
+// under the same kind of parent chain, but hold no pointer to it at gemcutPlanCombo: that member alone
+// tells the support window. So the tile index checks the window a second time: at least half of its tiles
+// must be SUPPORT gems (a gem Id whose last part starts with "Support"); a window whose tiles are not is
+// refused for the rest of the area (NoWindow) and the discovery passes it over. When the slot does not
+// pass, the GameUI's children (at most 512) are searched once per discovery attempt for the one that does
+// (foundBySearch); none -> NoWindow, retried by the RetryTimer (500 ms, 2 s after ten).
 //
 // Selection, read every tick while the window is open (its members in one raw read; a failed read is
 // MembersUnreadable for that tick):
 //   E = [W + gemcutSelectedItem], T = [W + gemcutSelectedTab].
 //   E == 0: T == [W + gemcutAllGemsTab]                                                    -> AllGems
 //   E != 0: [T + gemcutTabItem] == E, T's parent == [W + gemcutTabs], and ItemRead(E).path starts
-//           with "Metadata/Items/Gem" (two agreeing answers, kept while E and its EntityDetails stay) -> Skill
+//           with "Metadata/Items/Gem" (two agreeing answers, kept while E and its EntityDetails stay) -> Skill;
+//           a gem the host has no name for yet is selected all the same, and its name is asked for again
+//           (RetryTimer: every 500 ms, 2 s after ten tries) until it is there
 //   anything else -> None with SelectionUnknown (no card, no marks while it lasts).
 // E is the gem's item entity: for a gem of the character it is the very pointer SkillsReader publishes
 // (CharGem::entity). The column also lists skills SkillsReader does not read (the default attacks of
@@ -51,13 +52,13 @@
 // live: 17, [0] empty, [1..5] the tiers I..V, then rows outside the tiers). A row's [+gemcutRowTiles] is
 // the element (a child of the row) whose children are its tiles (at most 400): EVERY gem of that row; the
 // window's filter (the selected skill, Recommended / All Valid / the build plan, the search text) only
-// sets the tiles' own visible bits. A tile's gem: the UTF-16 Id at [[[tile + gemcutTileSkillGem] + skillGemsBaseItem] +
-// baseItemId] (NUL-terminated, printable ASCII, at most 255 units, starting with "Metadata/Items/Gem":
-// Path of Building's gemId byte for byte), read in chunks that never cross a 4 KiB page; its tier the u32
-// [SkillGems row + skillGemsCraftingLevel] (1..9, else 0 = outside the tiers). A tile that fails is left
-// out and read again alone at every spot check (never cached as failed; the index is rebuilt once it
-// resolves); fewer than half of the tiles resolving -> TilesUnreadable. A rows vector or row that fails
-// its checks -> NoTileRows.
+// sets the tiles' own visible bits. A tile's gem: the UTF-16 Id at
+// [[[tile + gemcutTileSkillGem] + skillGemsBaseItem] + baseItemId] (NUL-terminated, printable ASCII, at most
+// 255 units, starting with "Metadata/Items/Gem": Path of Building's gemId byte for byte), read in chunks
+// that never cross a 4 KiB page; its tier the u32 [SkillGems row + skillGemsCraftingLevel] (1..9, else 0 =
+// outside the tiers). A tile that fails is left out and read again alone at every spot check (the index is
+// rebuilt once it resolves); fewer than half of the tiles resolving -> TilesUnreadable. A rows vector or
+// row that fails its checks -> NoTileRows.
 #include <cstdint>
 #include <memory>
 #include <string>
@@ -116,31 +117,30 @@ struct GemcutState {
     uint64_t grid = 0;                      // scroll area of the gem grid ([W + gemcutGridScroll]): the clip of tile marks
     uint64_t selectionSlot = 0;             // W + gemcutSelectedItem: what ReadGemcutFrame re-reads
 
-    // ---- the selection (None unless open) ----
+    // The selection (None unless open).
     GemcutSelection selection = GemcutSelection::None;
     uint64_t selectedEntity = 0;            // Skill: the gem's item entity; 0 otherwise
     uint64_t selectedTab = 0;               // the selected tab element (diagnostics)
     std::string selectedGemId;              // Skill: ItemRead(entity).path = PoB gemId
     std::string selectedName;               // Skill: ItemRead(entity).baseName (localized, at most kMaxNameBytes)
     bool planButtonShown = false;           // open: the game's "Show Build Plan" button is visible (the game's
-                                            // own Build Planner has a plan loaded)
+                                            // own Build Planner has a plan loaded and filters the window by it)
 
-    // ---- the left column's tabs (none unless open) ----
+    // The left column's tabs (none unless open).
     bool tabsKnown = false;                 // `tabs` may be used (every tab read)
     std::vector<GemcutTab> tabs;            // column order; EMPTY unless tabsKnown
     uint64_t tabsSerial = 0;                // moves only when tabsKnown or `tabs` changes; 0 = not known
 
-    // ---- the tile index (kept while the window is closed; rebuilt as the header says) ----
+    // The tile index (kept while the window is closed).
     bool tilesKnown = false;                // `tiles` may be used for marks (never while !found)
     std::vector<GemTile> tiles;             // in row order, then child order; EMPTY unless tilesKnown
     int tierRows = 0;                       // diagnostics: rows in the vector
     int tilesTotal = 0;                     // diagnostics: tiles in the rows
     int tilesFailed = 0;                    // diagnostics: tiles left out at the last build
 
-    uint64_t serial = 0;                    // moves when anything above changes
+    uint64_t serial = 0;                    // moves when anything here changes
     uint64_t tilesSerial = 0;               // moves only when tilesKnown or `tiles` changes (the App's match key);
                                             // 0 = not known. The same tiles keep it across rebuilds and areas.
-    // ---- the game's tooltip ----
     TooltipSource tooltipSource;            // for ReadGemcutFrame's `tooltip` (found while open, checked every 2 s)
 };
 
@@ -149,21 +149,23 @@ class GemcutReader {
 public:
     GemcutReader(IGame& game, const Offsets& offsets);
 
-    void Kick();     // try discovery now (a build was imported, the App wants a fresh look)
+    void Kick();     // the next discovery attempt is due now
     void Reset();
 
     // One watcher tick. Out of game nothing is read. In game:
     //   - discovery when the window is not known and the RetryTimer allows (slot, then the search);
     //   - every tick ONE element read of the window (valid, parent == GameUI, visible bit): while it is
     //     closed that is all;
-    //   - on the tick it opens, the identity again (1 read, 1 control name, about 6 element reads);
+    //   - on the tick it opens, the identity again (4 pointer reads, 1 control name, up to 6 element reads);
     //   - every tick while it is open: one raw read of its members in one block (from the rows vector
     //     header to the plan button: selection, tabs, All Gems tab, combo box), the tab's entity
     //     (1 read), the tab's parent (1 element read), the entity's EntityDetails (1 read), the plan
     //     button (1 element read); ItemRead twice only for an entity not asked yet this area (or whose
-    //     EntityDetails moved); the tooltip source (3 reads) on the first open tick of an area and every 2 s;
+    //     EntityDetails moved), and at each retry of a missing name (every 500 ms, then 2 s); the tooltip
+    //     source (3 reads) on the first open tick of an area and every 2 s;
     //   - the column's tabs on the opening tick and every 2 s while open (1 UiChildren), per tab its
-    //     entity and that entity's EntityDetails (2 reads; ItemRead twice as above);
+    //     entity and that entity's EntityDetails (2 reads; ItemRead twice for an entity not asked yet: the
+    //     tabs need no names);
     //   - the tile index: built on the first open tick, rebuilt when the rows vector header moves, on an
     //     area change (everything but the gem cache starts again), when the spot check fails, and when a
     //     tile that failed at the build resolves. The spot check runs on the opening tick and every 2 s
@@ -187,8 +189,7 @@ private:
     uint64_t m_areaSerial = 0;
     uint64_t m_nextSerial = 1;
     friend struct GemcutReaderImpl;   // helpers live in GemcutReader.cpp
-    // ---- implementation state (defined in GemcutReader.cpp) ----
-    std::shared_ptr<struct GemcutWork> m_work;
+    std::shared_ptr<struct GemcutWork> m_work;   // defined in GemcutReader.cpp
 };
 
 // The window on screen this frame.
@@ -204,7 +205,6 @@ struct GemcutFrame {
         bool visible = false;               // the tile's own visible bit AND its row's: the game's filter shows it
     };
     std::vector<Tile> tiles;                // parallel to `wantedTiles`
-    // ---- the game's tooltip ----
     // The tooltip the game shows now, whatever it belongs to (GearReader.h ReadGameTooltip): a gem tile's
     // shows while the tile is hovered. Nothing of ours may be drawn on it. Read whenever the window is
     // open this frame and the selection still holds (also when a rect failed).
@@ -221,25 +221,5 @@ struct GemcutFrame {
 // kMaxGemcutFrameTiles of them are read, the rest and any index out of range answer not visible. Never
 // throws.
 GemcutFrame ReadGemcutFrame(IGame& game, const GemcutState& state, const std::vector<int>& wantedTiles);
-
-// ---------------------------------------------------------------------------------------------
-// What the App does with it (the reader decides nothing about the build):
-//   - Watcher thread: one GemcutReader beside the other readers; Tick on every watcher tick in game.
-//     While state.open the window counts as one of "our panels" (16 ms period). The reader resets itself
-//     on an area change; Kick() after a build import is optional.
-//   - The card: state.found && state.open && state.selection != None.
-//       Skill    the character skill whose CharGem::entity == state.selectedEntity (SkillsState), else
-//                the build's group whose main gem's id == state.selectedGemId; the name the game uses
-//                is state.selectedName.
-//       AllGems  every skill of the build.
-//     state.tabs: the skills the column lists, the ones SkillsReader does not read included (GemcutMatch
-//     pairs those with the build's groups); rebuild the match when state.tabsSerial changes.
-//     state.planButtonShown: the game already filters the window by its own build plan (no hint).
-//     state.problem names why nothing shows (Diagnostics only; never a warning over the game).
-//   - Tile marks: only when state.tilesKnown; a tile's gem is state.tiles[i].gemId, its tier
-//     state.tiles[i].tier. Rebuild the marks when state.tilesSerial or the selection changes.
-//   - Render thread: ReadGemcutFrame(game, *state, wanted) once per frame while the card can show; draw
-//     only when frame.ok; a mark only on frame.tiles[k].visible with a usable rect, clipped to
-//     frame.clip, and never on frame.tooltip.rect.
 
 } // namespace bp

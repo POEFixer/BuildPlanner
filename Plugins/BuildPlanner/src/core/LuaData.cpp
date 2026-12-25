@@ -1,7 +1,6 @@
-// BuildPlanner - the Lua data reader
-// LuaData.cpp - see LuaData.h. One pass over the text: a tokenizer, and a parser that keeps every open
-// table on its own stack (a vector, never the call stack). A table's entries wait in two maps (integer
-// keys, string keys) until it closes; then it becomes a JSON list or object and moves into its parent.
+// See LuaData.h. One pass over the text: a tokenizer, and a parser that keeps every open table on its own
+// stack (a vector, never the call stack). A table's entries wait in two containers (integer keys, string keys)
+// until it closes; then it becomes a JSON list or object and moves into its parent.
 #include "LuaData.h"
 
 #include <charconv>
@@ -475,21 +474,6 @@ LuaJsonResult LuaDataToJson(std::string_view text, const LuaLimits& limits) {
         r.detail = "the data could not be read";
         return r;
     }
-}
-
-const char* LuaProblemName(LuaProblem problem) {
-    switch (problem) {
-    case LuaProblem::None: return "none";
-    case LuaProblem::TooLarge: return "too large";
-    case LuaProblem::NotData: return "not data";
-    case LuaProblem::Syntax: return "syntax";
-    case LuaProblem::TooDeep: return "too deep";
-    case LuaProblem::TooManyTokens: return "too many tokens";
-    case LuaProblem::BadString: return "bad string";
-    case LuaProblem::BadNumber: return "bad number";
-    case LuaProblem::BadKey: return "bad key";
-    }
-    return "?";
 }
 
 } // namespace bp

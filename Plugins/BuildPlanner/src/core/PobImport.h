@@ -1,54 +1,54 @@
 #pragma once
-// BuildPlanner - Path of Building import
-// PobImport.h - turns what the user pastes into a build: a Path of Building (PoE2)
-// export code, raw PoB XML, or a link to a build site (a Mobalytics build: Mobalytics.h). Pure except
-// ImportFromText, which may download through the HttpFn it is given. No SDK. Nothing here throws.
+// Turns what the user pastes into a build: a Path of Building (PoE2) export code, raw PoB XML, or a link to a
+// build site (a Mobalytics build: Mobalytics.h). Pure except ImportFromText, which may download through the
+// HttpFn it is given. No SDK. Nothing here throws.
 //
 // Formats (real builds in tests/fixtures/builds):
 //   PoB code  = base64(zlib(XML)) with '-' '_' for '+' '/', padding optional, whitespace ignored.
 //               The decoder also accepts raw deflate; the output is capped at 16 MiB.
 //   PoB XML   = root <PathOfBuilding2> (<PathOfBuilding> accepted, except a Path of Exile 1 build: that
 //               root with every tree on a version whose major number is 2 or more, "3_25", is refused
-//               with a Parse error that says so): <Build>, <Tree>/<Spec> with the
-//               PoE2 children WeaponSet1/2, Overrides/AttributeOverride, Overrides/VariantOverride
-//               (1.0: the pick on a variant-choice passive, BuildSpec::variants; malformed ones are
-//               dropped with a warning), Sockets, Notes, <Skills>/<SkillSet>/<Skill>/<Gem>,
-//               <Items>/<Item>/<ItemSet>/<Slot>; legacy layouts (a <Skill> directly under <Skills>, a
-//               <Slot> directly under <Items>). The literal "nil" is an absent value. A Spec without
-//               `nodes` falls back to its <URL> tree link. Not read and no error: an AttributeOverride's
-//               <other id dn> children (attribute choices of another kind). Slots the game has no
-//               equipment slot for in this plugin (1.0's "Weapon 1 Set 3", "Weapon 2 Set 3",
-//               "Prospero's Coin 1/2", jewels, limbs) are kept only with an item, under PoB's name.
-//   Links     = the table at ClassifyInput.
+//               with a Parse error that says so): <Build>, <Tree>/<Spec> with the PoE2 children
+//               WeaponSet1/2/3, Overrides/AttributeOverride, Overrides/VariantOverride (the pick on a
+//               variant-choice passive, BuildSpec::variants; malformed ones are dropped with a warning),
+//               Sockets, Notes, <Skills>/<SkillSet>/<Skill>/<Gem>, <Items>/<Item>/<ItemSet>/<Slot>; legacy
+//               layouts (a <Spec> directly under the root, a <Skill> under <Skills>, a <Slot> under
+//               <Items>). The literal "nil" is an absent value. A Spec without `nodes` falls back to its
+//               <URL> tree link. Not read and no error: an AttributeOverride's <other id dn> children
+//               (attribute choices of another kind). Slots the plugin has no equipment slot for (jewels,
+//               limbs, "Weapon 1 Set 3", "Weapon 2 Set 3", "Prospero's Coin 1/2") are kept only with an item,
+//               under PoB's name.
+//   Links     = the table at InputKind; what is recognised: ClassifyInput.
 //
 // Class and ascendancy of a <Spec>. BuildSpec::classId is the tree data's integerId and
 // BuildSpec::ascendancyId its internalId; PobImport has no tree data, so it carries the maps itself:
 //   - `classInternalId` / `ascendancyInternalId` win when present (and are not "nil").
 //   - else legacy `classId`: for treeVersion 0_1..0_3 through Path of Building's legacyClassIdMap
-//     (0_1 {0=2,1=6,2=9,3=1,4=7,5=10}; 0_2 and 0_3 {0=2,1=8,2=6,3=9,4=1,5=7,6=10}); from 0_4 on it IS
-//     the integerId, known when that version's list has the class (1_0 adds Duelist 3 and Shadow 4;
-//     a version newer than the table takes any 1..255). ClassIdFromLegacy.
+//     (0_1 {0=2,1=6,2=9,3=1,4=7,5=10}; 0_2 and 0_3 {0=2,1=8,2=6,3=9,4=1,5=7,6=10}); from 0_4 on it is TAKEN
+//     as the integerId, as Path of Building's own loader does, when that version's list has the class (a
+//     version newer than the table: any 1..255). Do not build a 0_4 map from real builds: 0_4 trees saved by
+//     its releases 0.13-0.15 hold the 0-based list position there, later ones the integerId; every release
+//     with that tree also writes classInternalId, which wins. ClassIdFromLegacy.
 //   - else legacy `ascendClassId` (1-based index into the class's ascendancy list of THAT tree
-//     version, 0 = none): the lists differ per version (Monk1 and Huntress2 exist only from 0_5,
-//     Duelist1/2 and Shadow1/2 from 1_0), and only the newest tree ships with the plugin, so
-//     PobImport.cpp embeds the internalId lists of 0_1..1_0 per class (taken from Path of Building's
+//     version, 0 = none): the lists differ per version, and only the newest tree ships with the plugin,
+//     so PobImport.cpp embeds the internalId lists of 0_1..1_0 per class (taken from Path of Building's
 //     src/TreeData/<version>/tree.json or tree.lua "classes"). AscendancyIdFromLegacy. An unknown
 //     version uses the newest list.
 //   - a missing treeVersion is "0_1" (Path of Building's default).
 //
-// Skill groups: a <Skill removed="true"> (a granted group the author hid) is dropped. `enabled` is
-// read from the legacy `active` attribute when `enabled` is absent. A <Gem> without `gemId` gets it
-// from GemData (by `skillId`, then by `nameSpec`) when `gems` is given, so the stored build matches
+// Skill groups: a <Skill removed="true"> (a granted group the author hid) is dropped. A group is enabled when
+// `enabled` or the legacy `active` is "true" (neither = disabled, as in Path of Building). A <Gem> without
+// `gemId` gets it from GemData (by `skillId`, then by `nameSpec`) when `gems` is given, so the stored build
+// matches the game by id and the .build file keeps the gem.
 // the game by id and the .build file keeps the gem.
 // The main skill: Path of Building's `mainActiveSkill` (1-based, absent or below 1 = 1) indexes the
 // group's list of ACTIVE SKILLS, not of gems (Modules/CalcSetup.lua, the group's displaySkillList):
 // every ENABLED gem adds, in gem order, one entry per active skill it grants (GemInfo::activeSkills:
-// Galvanic Shards adds two, Apocalypse four, most supports none, a support with skills of its own such
-// as Living Lightning I four in 1.0; a gem the table does not know adds one unless it is a support); a disabled
-// gem adds none. PobImport stores the gem that owns that entry as BuildSkillGroup::mainActive, its
-// index among ALL the group's non-support gems (Types.h). A value past the list names its last entry
-// (Path of Building clamps it so). When the entry belongs to a support gem, or the list is empty, the
-// first enabled non-support gem is stored (0 when there is none).
+// Galvanic Shards two, most supports none, but Living Lightning I, a support, four; a gem the table does not
+// know adds one unless it is a support); a disabled gem adds none. PobImport stores the gem that owns that
+// entry as BuildSkillGroup::mainActive, its index among ALL the group's non-support gems (Types.h). A value
+// past the list names its last entry (Path of Building clamps it so). When the entry belongs to a support
+// gem, or the list is empty, the first enabled non-support gem is stored (0 when there is none).
 //
 // Threads: every function is stateless and safe from any thread. ImportFromText blocks while it
 // downloads: the App calls it on the job thread only.
@@ -125,17 +125,16 @@ inline constexpr size_t kMaxXmlBytes = 16u << 20;      // a decoded code (the zi
 // base64 with either alphabet, whitespace ignored, padding optional. false on a character outside the
 // alphabet or an impossible length.
 bool Base64UrlDecode(std::string_view text, std::vector<uint8_t>& out);
-std::string Base64UrlEncode(const uint8_t* data, size_t size);   // '-' '_', no padding (tests, fixtures)
 
 // code -> XML. false with `error` (English, may be null): "the code is incomplete (it looks cut off)",
 // "the code expands to more than 16 MiB (refused)", "the code is not valid base64", ...
 bool DecodePobCode(std::string_view code, std::string& xml, std::string* error);
 
 // XML -> build. `gems` (may be null) resolves BuildGem::support; without it the id heuristic of
-// IsSupportGem (GemData.h) decides. Applies every cap of Types.h (what was dropped is named in
-// `warnings`, English, may be null). false with `error` when the XML is malformed or the root is
-// neither PathOfBuilding2 nor PathOfBuilding. A build without any tree still parses (ImportFromText
-// refuses it as NoSpecs).
+// IsSupportGem (GemData.h) decides. Applies every cap of Types.h (`warnings`, English, may be null, names the
+// dropped trees, passives, sets, groups, gems and items). false with `error` when the XML is malformed or not
+// UTF-8, the root is neither PathOfBuilding2 nor PathOfBuilding, or it is a Path of Exile 1 build. A build
+// without any tree still parses (ImportFromText refuses it as NoSpecs).
 bool ParsePobXml(std::string_view xml, BuildData& out, std::string* error, const GemData* gems = nullptr,
                  std::vector<std::string>* warnings = nullptr);
 
@@ -155,11 +154,11 @@ enum class ImportProblem : uint8_t {
     Empty,           // nothing pasted
     Unrecognized,    // neither a code, XML nor a known link
     MaxrollGuide,    // a maxroll guide / planner link: ask for the Path of Building link
-    Download,        // the download failed (`detail` has the cause, `httpStatus` the status when there was one)
+    Download,        // the download failed (`detail` has the cause: the network's, or the HTTP status)
     NotFound,        // the site answered 404: the paste is gone or the link is wrong
     Decode,          // not a complete Path of Building code
     Parse,           // the XML could not be read
-    NoSpecs,         // the build has no passive tree
+    NoSpecs,         // no tree of the build has an allocated passive
     Cancelled,       // the user cancelled
     // A Mobalytics link (Mobalytics.h "Failure is closed"):
     MobalyticsPoe1,        // a Path of Exile 1 page: ask for a Path of Exile 2 build
@@ -180,7 +179,6 @@ struct ImportResult {
     std::string source;                   // the link the user pasted (trimmed, <= kMaxSourceBytes),
                                           // or "PoB code" / "PoB XML"
     std::string detail;                   // English cause for the log and the red line's "(...)"; "" when ok
-    int httpStatus = 0;                   // the last HTTP status seen, 0 = none
     std::vector<std::string> warnings;    // English; caps applied, ids dropped (ok may still be true)
 };
 

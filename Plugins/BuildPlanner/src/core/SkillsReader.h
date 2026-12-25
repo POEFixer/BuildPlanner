@@ -9,15 +9,20 @@
 //                    while the panel is open, its visible blocks. Publishes an immutable SkillsState.
 //   RENDER thread    ReadSkillsFrame: one rect batch over the visible blocks' elements.
 //
-// Character data: the player inventories hang off the PSD ([+psdInventories], one
+// Character data: the player inventories hang off the PSD ([GameUiRoot + psdSlot]; [+psdInventories], one
 // record per inventory); an inventory is identified by [+invDatRow] (Offsets::invRowSkillSlots,
-// invRowAscendancySkills, the equipment rows for item-granted skills, plus every row a Skills panel
-// block named this session), never by its host id (host ids equal row + 1 only up to id 39). A
-// gem is an item entity; its "Sockets" component holds six entity pointers ([+socketsEntities]) and
-// the socket count ([+socketsCounts] vector size). An item without a "SkillGem" component grants
-// skills through its "Mods" component ([+modsGrantedSkills]). Names come from IGame::ItemRead.
+// invRowAscendancySkills, the equipment rows for item-granted skills, plus the rows Skills panel blocks
+// name: for the area, and until Reset once a block's skill was found in the row), never by its host id
+// (host ids equal row + 1 only up to id 39). The row map is made once per area and again when a walked
+// inventory no longer reports its row.
+// A gem is an item entity with a "SkillGem" component; its "Sockets" component holds six entity pointers
+// ([+socketsEntities]) and the socket count ([+socketsCounts] vector size). An item without "SkillGem"
+// grants skills through its "Mods" component ([+modsGrantedSkills]). Names come from IGame::ItemRead.
+// Component lookups are cached per lookup object and names per (entity, EntityDetails) for the area, so a
+// periodic read costs a few reads per gem.
 // A gem's identity is its entity path: byte-identical to Path of Building's gemId. The list is
-// accepted only when every gem path starts with "Metadata/Items/Gem"; otherwise NoGems.
+// accepted only when every gem path starts with "Metadata/Items/Gem"; otherwise NoGems. A failed read keeps
+// nothing (skillsKnown false, the problem code).
 // Never search "all inventories": a scratch inventory holds copies of equipped items (docs/OFFSETS.md
 // section 4.5).
 //
@@ -26,8 +31,9 @@
 // scroll view with 3 children; its [1]/[0] is the list of pooled blocks; a live block has exactly 7
 // children: [0] header, [1] big socket, [2..6] support sockets). The panel is built lazily on its first
 // open.
-// Block <-> skill: the big socket's [+bigSocketRow] / [+bigSocketSlot] name the gem's inventory row
-// and column; fallback: the header's name text against the gem's localized name.
+// Block <-> skill: the big socket's [+bigSocketRow] / [+bigSocketSlot] name the gem's inventory row and
+// column; several skills there (one item granting several) or none: the header's name text against the
+// gem's localized name (a "{0}" template matches by the text around it).
 #include <array>
 #include <cstdint>
 #include <memory>
@@ -57,7 +63,6 @@ struct CharGem {
     uint64_t entity = 0;
     std::string gemId;            // the entity path ("Metadata/Items/Gem/SupportGemMuster")
     std::string name;             // localized display name (game language)
-    int level = 0;                // the gem's own level, 0 unknown
 };
 
 // One skill of the character with what is socketed into it.
@@ -74,20 +79,18 @@ struct CharSkill {
 // One live block of the Skills panel.
 struct SkillBlockUi {
     uint64_t element = 0;         // the block
-    uint64_t header = 0;          // child [0]: the header row (name, level)
     uint64_t bigSocket = 0;       // child [1]
     std::array<uint64_t, kMaxSupportSockets> sockets{};   // children [2..6]; 0 = that socket is not shown
     int socketCount = 0;          // how many of `sockets` are shown
     std::array<bool, kMaxSupportSockets> filled{};        // socket k holds a gem (its child [2] is visible)
     int skill = -1;               // index into SkillsState::skills, -1 = not matched to character data
-    // The cross-check against the matched skill's character data: the number of shown
-    // sockets equals its socket count AND every `filled` flag equals "that socket holds a gem"
-    // (CharSkill::supports[k].present). false also when skill == -1. A block that does not agree gets
-    // NO socket marks (its card may still be drawn from the character data).
+    // The cross-check against the matched skill's character data: the shown sockets are the first ones and
+    // each names this block's row and slot and its own index ([+supSocketOwnerRow], [+supSocketOwnerSlot],
+    // [+supSocketIndex]), their number equals the skill's socket count AND every `filled` flag equals "that
+    // socket holds a gem" (CharSkill::supports[k].present). false also when skill == -1. A block that does
+    // not agree gets NO socket marks (its card may still be drawn from the character data).
     bool socketsAgree = false;
     std::string name;             // the header's name text (localized; the fallback identity)
-    uint64_t headerRow = 0;       // the header container's child [0]: the 30 px row (`header` itself spans the
-                                  // whole block); SkillsFrame::Block::header is its rect. 0 = not found
 };
 
 // The character's skills and the panel as of one watcher tick. Immutable once published.
@@ -104,9 +107,8 @@ struct SkillsState {
     std::vector<SkillBlockUi> blocks;       // the live (visible) blocks, in no particular order; empty
                                             // unless panelOpen
 
-    uint64_t serial = 0;                    // moves when anything above changes
+    uint64_t serial = 0;                    // moves when anything here changes
     uint64_t skillsSerial = 0;              // moves only when `skills` changes (the App's match key)
-    // ---- the game's tooltip ----
     TooltipSource tooltipSource;            // for ReadSkillsFrame's `tooltip` (found per area, checked every 2 s)
 };
 
@@ -115,12 +117,12 @@ class SkillsReader {
 public:
     SkillsReader(IGame& game, const Offsets& offsets);
 
-    void Kick();
+    void Kick();    // look for the panel and read the skills now
     void Reset();
 
     // One watcher tick: the panel's visible bit every time; the character's skills when the area
-    // changes, when a gem inventory's request counter moves and at most every 500 ms otherwise (2 s
-    // while the panel is closed).
+    // changes, when a gem inventory's request counter moves and every 500 ms otherwise (2 s while the
+    // panel is closed); after a failed read every 250 ms, every 2 s once ten in a row failed.
     // The live blocks while the panel is open: the list REUSES its pooled block elements while the
     // player scrolls, so which skill a block element shows can change at any moment. On EVERY tick
     // (16 ms) the cheap identity is read: the list's children and, per live block, the big socket's
@@ -140,27 +142,8 @@ private:
     bool m_wasOpen = false;
     uint64_t m_nextSerial = 1;
     friend struct SkillsReaderImpl;   // helpers live in SkillsReader.cpp
-    // ---- implementation state (defined in SkillsReader.cpp) ----
-    std::shared_ptr<struct SkillsWork> m_work;
+    std::shared_ptr<struct SkillsWork> m_work;   // defined in SkillsReader.cpp
 };
-
-// ---------------------------------------------------------------------------------------------
-// What SkillsReader.cpp adds to the contract above:
-//   - The PSD is [GameUiRoot + psdSlot]; its inventory records map Inventories.dat rows to
-//     InventoryStructs once per area (rebuilt when a walked inventory no longer reports its row).
-//   - Items of a gem inventory with a "SkillGem" component are skills; items without one that have
-//     "Mods" contribute the gems of [Mods + modsGrantedSkills] (itemGranted). The equipment rows of
-//     kGearSlots (Ring3 by Offsets::invRowRing3) are walked for granted skills only.
-//   - Component lookups are cached per lookup object and item names per (entity, EntityDetails)
-//     for the area, so a periodic read costs a few reads per gem.
-//   - A support socket's identity ([+supSocketOwnerRow], [+supSocketOwnerSlot], [+supSocketIndex])
-//     must name the block's own row, slot and its index k, and the shown sockets must be the first
-//     ones: otherwise socketsAgree is false.
-//   - Block <-> skill: the (row, slot) of the big socket; several skills there (one item granting
-//     several) or none: the header text equal to the gem's name (a "{0}" template matches by the
-//     text before it).
-//   - A failed character read keeps nothing (skillsKnown false, the problem code) and is retried
-//     after 250 ms, after 2 s once ten reads in a row failed; Kick() retries at once.
 
 // The panel on screen this frame.
 struct SkillsFrame {
@@ -169,13 +152,11 @@ struct SkillsFrame {
     Rect clip;                              // the scroll view: every mark must be clipped to it
     struct Block {
         Rect block;                         // the whole block
-        Rect header;                        // the header row (SkillBlockUi::headerRow; ok == false without one)
         Rect bigSocket;
         std::array<Rect, kMaxSupportSockets> sockets;   // ok == false for sockets that are not shown
         bool inView = false;                // the block intersects `clip`
     };
     std::vector<Block> blocks;              // parallel to SkillsState::blocks
-    // ---- the game's tooltip ----
     // The tooltip the game shows now, whatever it belongs to (GearReader.h ReadGameTooltip): a gem's
     // tooltip opens RIGHT of its socket, top clamped to the client (over the inventory panel when it
     // is open); an item's opens left of the item. Read whenever the panel is open (also when `ok` is
@@ -184,7 +165,7 @@ struct SkillsFrame {
 };
 
 // RENDER thread, once per frame while the Skills panel is open: one UiRects batch (the panel, the
-// scroll view and, per live block, the block, its header, big socket and shown support sockets).
+// scroll view and, per live block, the block, its big socket and shown support sockets).
 // The host formula already includes the scroll offset. And ReadGameTooltip (before the batch).
 SkillsFrame ReadSkillsFrame(IGame& game, const SkillsState& state);
 

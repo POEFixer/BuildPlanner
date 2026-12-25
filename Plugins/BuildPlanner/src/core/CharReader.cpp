@@ -1,24 +1,20 @@
-// BuildPlanner - the character's passives, points and level (reader)
-// CharReader.cpp - see CharReader.h. Reads the game READ-ONLY through IGame; every pointer, count and
-// value read is validated before it is used.
-//
-// Rules this file adds to the header's contract (tools/make_fixture.py mirrors the reads):
+// See CharReader.h. Rules this file adds to the header's contract (tools/make_fixture.py mirrors the reads):
 //   - The configured object slot needs its alias too ([PSD + passiveObjAlias] == object + objSelfBias);
 //     a slot found by the scan needs only the self-pointer pair and the vtable inside the module.
 //   - A slot found by a scan must hold a character with at least one allocated passive (a zeroed
 //     structure cannot pass); the configured / cached slots also accept an empty list (a new
-//     character, a full respec). An empty list at a MOVED layout is taken only by ScanEmptyList (when
-//     the vector scan finds no list, whatever the configured place holds): the whole read at that shift
-//     plus its anchors (the class byte, the counters, every list empty), at exactly one shift, the
-//     configured slots only.
-//   - The store of variant choices (CharReader.h "VARIANTS"): every entry of a node the tree data or
-//     the game list knows is checked (its option must be one of the node's) BEFORE the "not allocated"
-//     skip, so a torn entry is refused whether its node is allocated or not.
+//     character, a full respec). An empty list at a MOVED layout is taken only by ScanEmptyList.
+//   - The store of variant choices: every entry of a node the tree data or the game list knows is checked
+//     (its option must be one of the node's) BEFORE the "not allocated" skip, so a torn entry is refused
+//     whether its node is allocated or not.
 //   - The vectors and scalars move together: when the allocated vector is found elsewhere in the
 //     object (vector scan), every object field is read at the same shift.
 //   - The open-tree cross-check (node state bytes) runs when the tree is open and the list or the
 //     table changed, at most every 2 s otherwise; it refuses (BadList) only a gross disagreement
-//     (more than max(4, a tenth of the list) nodes), since the UI may lag an allocation by a frame.
+//     (more than max(4, a tenth of the list) nodes), since the UI may lag an allocation by a frame. The
+//     list and the state bytes are read one after the other: a refund of everything between the two, or
+//     a tree in its first frame on screen (every node still reads "not allocated"), disagrees for a
+//     moment. So a refusal is checked again after 250 ms, four times in a row; one that lasts, every 2 s.
 //   - Class without ascendancy nodes: the player path's class unless the class start with an
 //     allocated neighbour belongs to another class (then unknown: the planner takes the build's).
 #include "CharReader.h"
@@ -35,13 +31,15 @@ namespace {
 constexpr size_t kMaxListEntries = 400;
 constexpr size_t kMaxJewelSockets = 64;
 constexpr size_t kMaxPsdVector = 64;
-constexpr uint32_t kMaxObjectBlock = 0x2000;   // one read of the object (the defaults need under 0x300 bytes)
+constexpr uint32_t kMaxObjectBlock = 0x2000;   // one read of the object (the defaults need 0x318 bytes)
 constexpr uint32_t kMaxScanBytes = 0x4000;     // a scan range is cut to this (a bad offsets.json cannot make a huge read)
 constexpr int kMaxLevel = 100, kMaxQuestPoints = 60, kMaxAscPoints = 16, kMaxWeaponSetPoints = 100;
 constexpr int kMaxPointsFromPassives = 60;   // main tree; the weapon set and ascendancy ones take their totals' caps
-constexpr int64_t kUiCheckEveryMs = 2000;
+constexpr int64_t kUiCheckEveryMs = 2000, kUiRecheckMs = 250;
+constexpr int kUiQuickRechecks = 4;   // refusals in a row that are checked again after kUiRecheckMs
 
-// Inventories of the player entity's class (Characters.dat Id -> the tree data's class name).
+// The player entity's path (Characters.dat Id) -> the tree data's class name. The order is
+// Characters.IntegerId: EmptyListAnchors compares the index with the class byte.
 struct PathClass {
     std::string_view path;
     std::string_view className;
@@ -114,7 +112,7 @@ Vec VecAt(const std::vector<uint8_t>& block, uint32_t off, uint32_t elem, size_t
 struct Attempt {
     CharProblem problem = CharProblem::NoPlayerData;
     CharState state;
-    bool objectOk = false;         // the object validated (self pointers, vtable): a vector scan may help
+    bool objectOk = false;         // the object validated (self pointers, vtable): the vector scan may help
 };
 
 } // namespace
@@ -182,8 +180,8 @@ struct CharReaderImpl {
             if (set > 3) return CharProblem::BadList;   // 0 ordinary points, 1..3 Weapon Set I..III
             const bool inTree = tree.IndexOf(id) != kNoIndex;
             if (tree.game.IsQuest(id)) {
-                // Listed whether or not the tree data has a node for it (a later tree may); only a tree
-                // node goes to `out` too, for drawing and planning. Out of the known-id share either way.
+                // Listed whether or not the tree data has a node for it; only a tree node goes to `out` too.
+                // Out of the known-id share either way.
                 if (set != 0) return CharProblem::BadList;   // the game never takes one with weapon set points
                 quest.push_back(id);
                 if (!inTree) continue;
@@ -223,7 +221,7 @@ struct CharReaderImpl {
             if (i > 0 && rawNode <= static_cast<uint16_t>(raw[i - 1] & 0xFFFFu)) return CharProblem::BadList;
             const uint16_t nodeId = tree.BaseId(rawNode);
             const Node* node = tree.Find(nodeId);
-            // The game list is asked also for a node the tree knows: a later tree may list a quest-reward
+            // The game list is asked also for a node the tree knows: a tree may list a quest-reward
             // passive without its options.
             const QuestPassive* quest = tree.game.Quest(rawNode);
             if (node == nullptr && quest == nullptr) {
@@ -236,6 +234,11 @@ struct CharReaderImpl {
                 if (attr == Attr::None && tree.game.AttributeAlternate(option) == nullptr) return CharProblem::BadList;
             } else if (node && node->Is(kNodeVariantChoice)) {
                 if (node->ChoiceById(option) == nullptr) return CharProblem::BadList;
+            } else if (node && tree.OptionNode(tree.IndexOf(nodeId), option) != kNoIndex) {
+                // A pick from before the game made this passive a multiple-choice one (Path Seeker, 1.0.0c):
+                // the option taken now is a node of the allocated list.
+                ++s.variantsStale;
+                continue;
             } else if (quest == nullptr || quest->OptionById(option) == nullptr) {
                 return CharProblem::BadList;   // a known node without options, or an option it does not have
             }
@@ -346,9 +349,8 @@ struct CharReaderImpl {
             }
             for (const uint16_t id : raw) {
                 if (tree.IndexOf(id) == kNoIndex) {
-                    // The server's list: an id the tree data lacks (data behind the game) is skipped and
-                    // counted, never a reason to refuse the character. The game keeps taken quest-reward
-                    // passives in the allocated list, never here; one here is counted apart.
+                    // CharReader.h "GRANTED". The game keeps taken quest-reward passives in the allocated
+                    // list, never here; one here is counted apart.
                     ++(tree.game.IsQuest(id) ? s.questGranted : s.grantedUnknown);
                     continue;
                 }
@@ -359,7 +361,8 @@ struct CharReaderImpl {
         }
 
         // Jewel sockets (records of jewelSocketStride bytes, the graph id inside). The id's offset is
-        // compared without `+ 2`: jewelSocketGraphId 0xFFFFFFFE (config/offsets.json) would wrap it.
+        // compared without `+ 2`, which would wrap on a value near 2^32 (kMaxOffsetValue keeps one out of
+        // the files, not out of an Offsets a caller fills).
         if (o.jewelSocketStride >= 2 && o.jewelSocketStride <= 0x100 && o.jewelSocketGraphId <= o.jewelSocketStride - 2) {
             const Vec jv = VecAt(block, off(o.objJewelSockets), o.jewelSocketStride, kMaxJewelSockets);
             if (jv.count < 0) {
@@ -376,8 +379,8 @@ struct CharReaderImpl {
                     uint16_t id = 0;
                     std::memcpy(&id, raw.data() + static_cast<size_t>(i) * o.jewelSocketStride + o.jewelSocketGraphId, 2);
                     if (tree.IndexOf(id) == kNoIndex) {
-                        a.problem = CharProblem::BadList;
-                        return a;
+                        ++s.jewelUnknown;   // like a granted id: skipped and counted, never a refusal
+                        continue;
                     }
                     s.jewelSockets.push_back(tree.BaseId(id));
                 }
@@ -428,7 +431,7 @@ struct CharReaderImpl {
             const Node* node = tree.Find(n.id);
             if (node == nullptr) continue;
             if (node->IsAscendancy()) ++ascNames[node->ascendancy];
-            // A quest-reward passive a later tree lists costs nothing in the game, whatever the data says
+            // A quest-reward passive the tree lists costs nothing in the game, whatever the data says
             // (PassiveTree::AttachGame marks it free; a tree given its list another way is counted the same).
             if (!node->CostsPoint() || tree.game.IsQuest(n.id)) continue;
             const int set = static_cast<int>(n.set);   // 0..3: ReadAllocated refuses anything else
@@ -466,9 +469,7 @@ struct CharReaderImpl {
         const PlayerInfo player = g.Player();
         const ClassInfo* cls = nullptr;
         if (!s.ascendancy.empty()) {
-            const AscendancyInfo* asc = tree.AscendancyByNodesName(s.ascendancy, &cls);
-            if (asc) s.ascendancyId = asc->internalId;
-            else cls = nullptr;
+            if (tree.AscendancyByNodesName(s.ascendancy, &cls) == nullptr) cls = nullptr;
         } else {
             cls = ClassFromStart(tree, s.allocated, player.valid ? ClassOfPath(player.path) : std::string_view());
         }
@@ -665,7 +666,8 @@ struct CharReaderImpl {
         return passed == 1;
     }
 
-    // Everything the scans may find, best first; returns the successful attempt (or the first failure).
+    // Everything the scans may find, best first. true: `best` is the attempt that read, its slots adopted;
+    // false: `best` is the failure at the configured slots.
     static bool Probe(CharReader& r, uint64_t root, const TreeTable* table, Attempt& best) {
         const Offsets& o = r.m_off;
         std::vector<uint32_t> psdSlots{o.psdSlot};
@@ -742,15 +744,26 @@ struct CharReaderImpl {
                                              [](const AllocatedNode& x, const AllocatedNode& y) { return x.id < y.id; });
             const bool inList = it != list.end() && it->id == n.id;
             const bool inUi = state <= 3;   // the allocation's set byte (0 ordinary, 1..3 Weapon Set I..III); 4 not allocated
-            if (inList != inUi || (inList && static_cast<uint8_t>(it->set) != state)) ++differs;
+            // A quest-reward passive has a node kind of its own (9) and is never planned: its state byte is no
+            // evidence against the list.
+            if ((inList != inUi || (inList && static_cast<uint8_t>(it->set) != state)) && !table.tree->game.IsQuest(n.id)) ++differs;
         }
         return differs;
+    }
+
+    // More nodes than this disagreeing refuses the character.
+    static int UiTolerance(const CharState& s) { return std::max<int>(4, static_cast<int>(s.allocated.size() / 10)); }
+
+    // The last cross-check no longer speaks for what is read next.
+    static void DropUiCheck(CharReader& r) {
+        r.m_uiCheckValid = false;
+        r.m_uiRefusals = 0;
     }
 
     static bool SameContent(const CharState& a, const CharState& b) {
         return a.problem == b.problem && a.valid == b.valid && a.allocated == b.allocated && a.attributes == b.attributes &&
                a.variants == b.variants && a.questPassives == b.questPassives &&
-               a.granted == b.granted && a.jewelSockets == b.jewelSockets && a.level == b.level && a.questPoints == b.questPoints &&
+               a.level == b.level && a.questPoints == b.questPoints &&
                a.pointsFromPassives == b.pointsFromPassives &&
                a.weaponSetPoints == b.weaponSetPoints && a.ascPointsTotal == b.ascPointsTotal && a.mainAllocated == b.mainAllocated &&
                a.ascAllocated == b.ascAllocated && a.set1Count == b.set1Count && a.set2Count == b.set2Count &&
@@ -758,14 +771,18 @@ struct CharReaderImpl {
                a.freeSet1 == b.freeSet1 &&
                a.freeSet2 == b.freeSet2 && a.freeSet3 == b.freeSet3 &&
                a.freeAscPoints == b.freeAscPoints && a.classId == b.classId && a.className == b.className &&
-               a.ascendancyId == b.ascendancyId && a.ascendancy == b.ascendancy;
+               a.ascendancy == b.ascendancy;
     }
 
+    // What nothing plans or draws with (the granted and jewel socket lists included, CharReader.h
+    // "GRANTED"): a change publishes a new state, but the serial, the App's plan key, stays.
     static bool SameDiagnostics(const CharState& a, const CharState& b) {
-        return a.psd == b.psd && a.object == b.object && a.psdViaScan == b.psdViaScan && a.objectViaScan == b.objectViaScan &&
+        return a.granted == b.granted && a.jewelSockets == b.jewelSockets &&
+               a.psd == b.psd && a.object == b.object && a.psdViaScan == b.psdViaScan && a.objectViaScan == b.objectViaScan &&
                a.uiChecked == b.uiChecked && a.uiDiffers == b.uiDiffers && a.unknownIds == b.unknownIds &&
                a.variantEntries == b.variantEntries && a.variantsUnknown == b.variantsUnknown && a.variantsStale == b.variantsStale &&
-               a.questGranted == b.questGranted && a.grantedUnknown == b.grantedUnknown && a.questCounter == b.questCounter &&
+               a.questGranted == b.questGranted && a.grantedUnknown == b.grantedUnknown && a.jewelUnknown == b.jewelUnknown &&
+               a.questCounter == b.questCounter &&
                a.classByte == b.classByte &&
                a.fieldShift == b.fieldShift;
     }
@@ -797,6 +814,7 @@ struct CharReaderImpl {
             s.variantsStale = diag->variantsStale;
             s.questGranted = diag->questGranted;
             s.grantedUnknown = diag->grantedUnknown;
+            s.jewelUnknown = diag->jewelUnknown;
             s.questCounter = diag->questCounter;
             s.classByte = diag->classByte;
             s.fieldShift = diag->fieldShift;
@@ -812,7 +830,7 @@ struct CharReaderImpl {
         r.m_areaSerial = t.status.areaSerial;
         r.m_haveArea = true;
         if (!t.status.attached || !t.status.inGame) {
-            r.m_uiCheckValid = false;
+            DropUiCheck(r);
             return Problem(r, CharProblem::NotInGame);
         }
         if (!r.m_tree || r.m_tree->Empty()) return Problem(r, CharProblem::NoTreeData);
@@ -838,17 +856,19 @@ struct CharReaderImpl {
             }
         }
         if (a.problem != CharProblem::None) {
-            r.m_uiCheckValid = false;
+            DropUiCheck(r);
             return Problem(r, a.problem, &a.state);
         }
 
         // The open-tree cross-check.
         CharState& s = a.state;
         if (treeOpen && table && table->found && table->tree == r.m_tree) {
+            const int64_t every = r.m_uiRefusals >= 1 && r.m_uiRefusals <= kUiQuickRechecks ? kUiRecheckMs : kUiCheckEveryMs;
             const bool stale = !r.m_uiCheckValid || r.m_uiCheckedList != s.allocated || r.m_uiCheckedTable != table->serial ||
-                               now - r.m_lastUiCheckMs >= kUiCheckEveryMs || now < r.m_lastUiCheckMs;
+                               now - r.m_lastUiCheckMs >= every || now < r.m_lastUiCheckMs;
             if (stale) {
                 r.m_uiDiffers = UiDiffers(r, *table, s.allocated);
+                r.m_uiRefusals = r.m_uiDiffers > UiTolerance(s) ? r.m_uiRefusals + 1 : 0;
                 r.m_uiCheckValid = true;
                 r.m_uiCheckedList = s.allocated;
                 r.m_uiCheckedTable = table->serial;
@@ -856,13 +876,13 @@ struct CharReaderImpl {
             }
             s.uiChecked = true;
             s.uiDiffers = r.m_uiDiffers;
-            if (r.m_uiDiffers > std::max<int>(4, static_cast<int>(s.allocated.size() / 10))) {
+            if (r.m_uiRefusals > 0) {
                 s.valid = false;
                 s.problem = CharProblem::BadList;
                 return Problem(r, CharProblem::BadList, &s);
             }
         } else {
-            r.m_uiCheckValid = false;
+            DropUiCheck(r);
         }
         return Publish(r, std::move(s));
     }
@@ -875,7 +895,7 @@ CharReader::CharReader(IGame& game, const Offsets& offsets) : m_game(game), m_of
 void CharReader::SetTree(std::shared_ptr<const PassiveTree> tree) {
     if (tree == m_tree) return;
     m_tree = std::move(tree);
-    m_uiCheckValid = false;
+    CharReaderImpl::DropUiCheck(*this);
     m_retry.Kick();
 }
 
@@ -889,7 +909,7 @@ void CharReader::Reset() {
     m_psdSlot = 0;
     m_objSlot = 0;
     m_fieldShift = 0;
-    m_uiCheckValid = false;
+    CharReaderImpl::DropUiCheck(*this);
     m_uiCheckedList.clear();
 }
 

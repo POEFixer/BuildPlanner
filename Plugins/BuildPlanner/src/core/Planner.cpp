@@ -1,46 +1,10 @@
-// BuildPlanner - the passive planner
-// Planner.cpp - see Planner.h. The ordering is POE1 PassiveTreePlanner's without
-// masteries, with the PoE2 rules of the header.
-//
-// Decisions the header leaves open (kept here so the reviewer of a plan does not have to guess):
-//  - Reached ground of the MAIN tree: the character's allocated main-tree nodes, the root class start
-//    AND the character's allocated ascendancy nodes. A Pathfinder's "Path of the Sorceress" option
-//    links into the main tree next to the Sorceress start (the game then lets her allocate from
-//    there); no other ascendancy node links into the main tree (only ascendancy starts link to class
-//    starts, and the game never lists those as allocated).
-//  - The root: the start of PlanInput::className when it has an allocated neighbour; else the first
-//    class start (by id) with an allocated neighbour; else the start of className. Only one root: a
-//    node next to another class's start does not open that start's other neighbours.
-//  - Gates (multiple-choice options, unlockConstraint nodes) count as open when the node they wait for
-//    is reached: allocated (in ANY part of the tree: an Oracle's hidden main-tree paths wait for her
-//    ascendancy notable "The Unseen Path"), the root, or an earlier step of the list being ordered. A
-//    gate is judged when a walk is planned; a node behind a gate that a later step of the same round
-//    opens is found by the next round (rules 3 and 4 run again while rule 4 took a step). A main-tree
-//    node waiting for an ascendancy node the character has not allocated is unreachable (rule 5): the
-//    game hides it until then.
-//  - Weapon sets: Path of Building keeps the ordinary tree, Weapon Set I and Weapon Set
-//    II as separate pathing graphs (PassiveSpec.lua CanPathThroughAllocMode: "normal allocation can
-//    only use normal nodes, weapon set allocation can also use its own set"). Every walk follows it: a
-//    node is entered from an ordinary node (the root, an ordinary allocated node or step) or from a node
-//    of its own set; a node of a set is allocated / wanted with that set (the character's set where
-//    allocated, the build's where missing). A node with no such connector falls to rule 5. PoE2 1.0's
-//    Weapon Set III (only the character has it) is a graph of its own the same way; its passives are
-//    taken whatever set the build gives them (never kAdjustWeaponSet).
-//  - Shortest walks: a multi-source BFS from R through missing nodes, counted in nodes. Among the
-//    shortest walks to a node: fewer point-costing nodes, then lower travel, then the smaller parent id,
-//    so the chosen walk does not depend on container order. `cost` of rule 3 = the point-costing nodes
-//    on that walk (a free node or a choice option counts 0).
+// Planner.cpp - see Planner.h ("rule n" below is its order). Decisions the header leaves open:
+//  - Only one root: a node next to another class's start does not open that start's other neighbours.
+//  - A gate is judged when a walk is planned; a node behind a gate that a later step opens is found by a
+//    later walk (rules 3 and 4 run again while rule 4 took a step).
 //  - travel counts the earlier trees whether or not tiers are on (it only breaks ties between costs).
-//  - The weapon set and attribute parts of Adjust are decided on the main tree only: ascendancy nodes,
-//    keystones and jewel sockets are never allocated with weapon set points, and attribute nodes are
-//    main-tree nodes. The variant part (kAdjustVariant) also on ascendancy nodes, where 1.0's choice
-//    notables are. Plan::adjust counts the main tree, Plan::ascAdjust the ordered ascendancy.
-//  - An ascendancy start gets state Ok when it is in the target or the character's list, or when any
-//    node of its ascendancy has a state (so the lines from it get a colour). It is never a step and is
-//    never counted.
-//  - Counters of an ascendancy that is NOT the ordered one (a build of another ascendancy): its nodes
-//    get states (they are drawn) but no counter and no step.
-//  - On an internal failure (out of memory) BuildPlan returns an empty Plan (state.size() == 0).
+//  - An ascendancy that is NOT the ordered one (a build of another ascendancy): its nodes get states (they
+//    are drawn) but no counter and no step.
 #include "Planner.h"
 
 #include <algorithm>
@@ -61,11 +25,9 @@ struct Walk {
     std::vector<uint8_t> pending;    // missing, in the domain being ordered, not a step yet
     std::vector<int32_t> tier;       // 1-based first earlier tree holding the node; 0 none / tiers off
     std::vector<uint8_t> fresh;      // 1 when the node is in no earlier tree (counts as travel)
-    // The pathing graph a node belongs to (WeaponSet as a number): the character's set for an
-    // allocated node, the build's for a pending one, 0 for the root and ordinary points. Path of
-    // Building keeps the ordinary tree, Weapon Set I and Weapon Set II as separate pathing graphs
-    // (PassiveSpec.lua CanPathThroughAllocMode): a node is entered only from an ordinary node or one
-    // of its own set, so an ordinary node never through a weapon-set node.
+    // The pathing graph a node belongs to (Planner.h "Weapon sets"; WeaponSet as a number): the
+    // character's set for an allocated node, the build's for a pending one, 0 for the root and ordinary
+    // points.
     std::vector<uint8_t> pathSet;
     // The pick a kNodeVariantChoice node has for the gates of kNodeVariantRequired nodes: the
     // character's where the game reports one, else the build's (Plan::wantVariant); 0 = none known.
@@ -321,14 +283,17 @@ Plan BuildPlanImpl(const PlanInput& in) {
     p.haveVariant.assign(n, 0);
     p.stepOf.assign(n, -1);
 
-    // Membership.
+    // Membership. Quest-reward passives are in neither (Planner.h "Never given a state").
     std::vector<uint8_t> inT(n, 0), inA(n, 0);
     for (const uint16_t id : target.nodes) {
+        if (t.game.IsQuest(id)) continue;
         const uint32_t i = t.IndexOf(id);
-        if (i >= n) p.unknownTarget.push_back(id);
+        if (i >= n) (t.IsRemoved(id) ? p.removedTarget : p.unknownTarget).push_back(id);
         else inT[i] = 1;
     }
+    for (const uint16_t id : PickedOptionNodes(t, target)) inT[t.IndexOf(id)] = 1;
     for (const AllocatedNode& a : in.allocated) {
+        if (t.game.IsQuest(a.id)) continue;
         const uint32_t i = t.IndexOf(a.id);
         if (i >= n) {
             p.unknownAllocated.push_back(a.id);
@@ -338,9 +303,12 @@ Plan BuildPlanImpl(const PlanInput& in) {
         if (a.set != WeaponSet::None) p.haveSet[i] = a.set;
     }
     SortUnique(p.unknownTarget);
+    SortUnique(p.removedTarget);
     SortUnique(p.unknownAllocated);
     MarkIds(t, target.weaponSet1, p.wantSet, WeaponSet::One);
     MarkIds(t, target.weaponSet2, p.wantSet, WeaponSet::Two);
+    MarkIds(t, target.weaponSet3, p.wantSet, WeaponSet::Three);
+    const bool namesSetThree = !target.weaponSet3.empty();   // else it may be unable to (Planner.h "Weapon sets")
     MarkIds(t, target.attrStr, p.wantAttr, Attr::Str);
     MarkIds(t, target.attrDex, p.wantAttr, Attr::Dex);
     MarkIds(t, target.attrInt, p.wantAttr, Attr::Int);
@@ -400,10 +368,12 @@ Plan BuildPlanImpl(const PlanInput& in) {
         if (asc) ascWithState.insert(node.ascendancy);
         if (inT[i] && inA[i]) {
             uint8_t bits = 0;
+            // Weapon Set III is compared only with a build that names it, an ascendancy passive only where the
+            // build names a set for it (kAdjustWeaponSet).
+            if (p.wantSet[i] != p.haveSet[i] && (namesSetThree || p.haveSet[i] != WeaponSet::Three) &&
+                (!asc || p.wantSet[i] != WeaponSet::None))
+                bits |= kAdjustWeaponSet;
             if (!asc) {
-                // Weapon Set III exists only on the character's side (the build data names sets I and
-                // II): a passive taken with it is taken, its set is not compared.
-                if (p.wantSet[i] != p.haveSet[i] && p.haveSet[i] != WeaponSet::Three) bits |= kAdjustWeaponSet;
                 // Another attribute, or a Pathfinder alternate (no attribute) where the build names one. An
                 // attribute the game does not report is no difference.
                 if (p.wantAttr[i] != Attr::None && p.wantAttr[i] != p.haveAttr[i] &&
@@ -459,12 +429,14 @@ Plan BuildPlanImpl(const PlanInput& in) {
     for (size_t s = 0; s < in.earlierSpecs.size(); ++s) {
         if (!in.earlierSpecs[s]) continue;
         const int tierNo = s < static_cast<size_t>(INT_MAX) ? static_cast<int>(s) + 1 : INT_MAX;
-        for (const uint16_t id : in.earlierSpecs[s]->nodes) {
+        const auto had = [&](uint16_t id) {
             const uint32_t i = t.IndexOf(id);
-            if (i >= n) continue;
+            if (i >= n) return;
             w.fresh[i] = 0;
             if (in.useTiers && w.tier[i] == 0) w.tier[i] = tierNo;
-        }
+        };
+        for (const uint16_t id : in.earlierSpecs[s]->nodes) had(id);
+        for (const uint16_t id : PickedOptionNodes(t, *in.earlierSpecs[s])) had(id);
     }
     bool hasGates = false;
     for (uint32_t i = 0; i < n && !hasGates; ++i)
@@ -475,15 +447,19 @@ Plan BuildPlanImpl(const PlanInput& in) {
     for (uint32_t i = 0; i < n; ++i)
         if (inA[i]) w.inR[i] = 1;
     // The pathing graph of each node (Walk::pathSet): what the character has where allocated (an Adjust
-    // node paths as it is allocated now), what the build wants where pending.
-    for (uint32_t i = 0; i < n; ++i)
-        w.pathSet[i] = static_cast<uint8_t>(inA[i] ? p.haveSet[i] : p.wantSet[i]);
+    // node paths as it is allocated now), what the build wants where pending. Where the build cannot
+    // name Weapon Set III, a passive taken with it that the build lists as ordinary paths as ordinary.
+    for (uint32_t i = 0; i < n; ++i) {
+        WeaponSet set = inA[i] ? p.haveSet[i] : p.wantSet[i];
+        if (set == WeaponSet::Three && !namesSetThree && inT[i] && p.wantSet[i] == WeaponSet::None) set = WeaponSet::None;
+        w.pathSet[i] = static_cast<uint8_t>(set);
+    }
 
     // Main tree.
     {
         std::vector<uint32_t> rList, domain;
         for (uint32_t i = 0; i < n; ++i)
-            if (inA[i]) rList.push_back(i);   // ascendancy nodes too: see the top of this file
+            if (inA[i]) rList.push_back(i);   // ascendancy nodes too (rule 1)
         p.rootNode = ChooseRoot(t, inA, in.className);
         if (p.rootNode < n && !w.inR[p.rootNode]) {
             w.inR[p.rootNode] = 1;

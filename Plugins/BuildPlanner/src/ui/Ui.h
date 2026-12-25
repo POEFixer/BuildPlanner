@@ -1,7 +1,6 @@
 #pragma once
-// BuildPlanner - the draw entry points
-// BP_TESTS_EXCLUDE: ImGui + the plugin SDK; not built into tests/.
 // Ui.h - the entry points of everything the plugin draws, and which file implements each.
+// BP_TESTS_EXCLUDE: ImGui + the plugin SDK; not built into tests/.
 //
 // Rules for every function here:
 //   - RENDER thread only. They read the App through its accessors and call its action methods; they
@@ -29,11 +28,10 @@ namespace bp {
 namespace I18n = PluginSDK::I18n;   // I18n::Tr / TrId / TrF / Key
 
 // ---- overlays over the game: DrawUI, after App::Pump() and App::ReadOverlayFrame() ----
-// Each one returns at once when its part is off, no build is selected or its panel is closed. They
-// draw on `OverlayDrawList(app)` in game client pixels, and ONLY while OverlayFrame::overlayActive:
-// without the host's overlay DrawUI runs inside the menu window. The four draw-list overlays gate on
-// OverlayFrame::DrawTree() / DrawGear() / DrawSkills() / DrawGemcut(); the tree overlay shows one warning line when
-// OverlayFrame::TreeWarning() names a problem (fail closed: no rings without the character's passives).
+// Each one returns at once when its part is off, no build is selected or its panel is closed. The four
+// draw-list overlays draw on OverlayDrawList(app) in game client pixels, and only when the frame says so:
+// OverlayFrame::DrawTree() / DrawGear() / DrawSkills() / DrawGemcut(). The tree overlay shows one warning
+// line when OverlayFrame::TreeWarning() names a problem.
 void DrawTreeOverlay(App& app);     // ui/OverlayTree.cpp   - rings, numbers, lines, badges, summary, tooltip
 void DrawGearOverlay(App& app);     // ui/OverlayGear.cpp   - slot marks and the build item card
 void DrawSkillsOverlay(App& app);   // ui/OverlaySkills.cpp - socket marks, "Add:" chips, "Missing skills"
@@ -60,12 +58,11 @@ const char* CharProblemText(CharProblem p);
 const char* GearProblemText(GearProblem p);
 const char* SkillsProblemText(SkillsProblem p);
 const char* GemcutProblemText(GemcutProblem p);
-// The display name of an equipment slot ("Main hand", "Charm 2") in the program language: the ONE
-// place slot names come from, for the Gear tab and the build item card alike. Keys
-// slot_* of lang/en.json. Count / out of range -> "".
+// The display name of an equipment slot ("Main hand", "Charm 2") in the program language: the ONE place
+// slot names come from (keys slot_* of lang/en.json). Count / out of range -> "".
 const char* GearSlotText(GearSlot slot);
 // The red line of a failed import: the cause and the fix, with `detail` (ImportResult::detail, English)
-// in brackets where it helps. None -> "". App.cpp uses it for the Import job's JobNote.
+// in brackets where it helps. None -> "".
 std::string ImportProblemText(ImportProblem problem, const std::string& detail);
 
 // The draw list of the overlays this frame: the background list while the program's menu is shown in

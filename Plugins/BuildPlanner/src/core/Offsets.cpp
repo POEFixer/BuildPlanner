@@ -1,5 +1,4 @@
-// BuildPlanner - the private game offsets
-// Offsets.cpp - see Offsets.h: the field table, the JSON overlay and the three-layer load.
+// See Offsets.h: the field table, the JSON overlay and the three-layer load.
 #include "Offsets.h"
 
 #include <cstdio>
@@ -21,7 +20,8 @@ const OffsetField kFields[] = {
 #undef BP_OFFSET_ROW
 };
 
-// A "0x..." hex string (1..8 digits), a decimal string, or a non-negative integer up to 0xFFFFFFFF.
+// A "0x..." hex string, a decimal string or a non-negative integer, up to 0xFFFFFFFF (kMaxOffsetValue is
+// the caller's check, with its own warning).
 bool OffsetValue(const json& v, uint32_t& out) {
     if (v.is_number_unsigned()) {
         const uint64_t n = v.get<uint64_t>();
@@ -114,12 +114,12 @@ bool ParseOffsets(std::string_view jsonText, Offsets& o, std::vector<std::string
             }
             uint32_t v = 0;
             if (!OffsetValue(it.value(), v)) {
-                Warn(warnings, "offsets: \"" + key + "\" needs a \"0x...\" hex string or a non-negative integer up to 0xFFFFFFFF; kept " +
-                                   OffsetHex(next.*(kFields[index].member)));
+                Warn(warnings, "offsets: \"" + key + "\" needs a \"0x...\" hex string or a non-negative integer up to " +
+                                   OffsetHex(kMaxOffsetValue) + "; kept " + OffsetHex(next.*(kFields[index].member)));
                 continue;
             }
-            // No game offset is that large: refused before a reader's arithmetic can wrap on it.
-            if (v > kMaxOffsetValue && std::string_view(kFields[index].group) != "diagnostics") {
+            // Refused here, before a reader's arithmetic can wrap on it.
+            if (v > kMaxOffsetValue) {
                 Warn(warnings, "offsets: \"" + key + "\" " + OffsetHex(v) + " is above " + OffsetHex(kMaxOffsetValue) +
                                    " (no game offset is that large); kept " + OffsetHex(next.*(kFields[index].member)));
                 continue;

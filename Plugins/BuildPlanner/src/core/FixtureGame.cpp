@@ -1,7 +1,4 @@
-// BuildPlanner - an IGame replaying a capture file (.mem)
-// FixtureGame.cpp - an IGame replaying a capture file (see FixtureGame.h).
-//
-// ---- The capture file (.mem), format version 1 (little endian) ----------------------------------
+// See FixtureGame.h. The capture file (.mem), format version 1, little endian:
 //   offset   size  field
 //   0        8     magic "BPFIXMEM"
 //   8        4     u32 format version (1)
@@ -22,27 +19,24 @@
 //   "module"      {base, size}                       ModuleBase / ModuleSize
 //   "client"      {w, h, cull, baseW, baseH}         the client size and the host's GameCullValue /
 //                                                    base resolution in UiRect's formula
-//   "status"      {attached, inGame, treeVisible, areaSerial}   Status() (client size from "client")
-//   "player"      {valid, level, name, path}         Player()
+//   "status"      {attached, inGame, areaSerial}     Status() (client size from "client")
+//                 {treeVisible}                      TreeVisible()
+//   "player"      {valid, level, path}               Player()
 //   "ui"          {gameUiRoot, inventoryPanelRoot, hostTreePanelSlot}
 //                 hostTreePanelSlot (optional): the host's own UiRootStruct slot of the tree panel;
-//                 when given, Status().treeVisible is that panel's visible bit read from the capture
-//                 (so an edit that hides or moves the panel shows), else status.treeVisible
-//   "uiOffsets"   {self, children, controlName, parent, relPos, posMod, scaleMul, flags, type,
-//                  scaleIndex, size, text, visibleBit, modifyBit}: the captured build's UiElementBase
-//   "inventories" [{hostId, address, boxesX, boxesY, grid: [x, y, cell] (optional),
-//                   scan: {supported, ready, stamp, areaSerial,
-//                          items: [{entity, x, y, w, h, path, baseName, uniqueName}]} (optional)}]
-//                 InvGet / InvRead; an id not listed reads as not published (InvGet valid == false,
-//                 InvRead supported but not ready). InvScan is a no-op: a capture is one moment.
+//                 when given, TreeVisible() is that panel's visible bit read from the capture (so an
+//                 edit that hides or moves the panel shows), else status.treeVisible
+//   "uiOffsets"   {children, controlName, parent, relPos, posMod, scaleMul, flags, type, scaleIndex,
+//                  size, text, visibleBit, modifyBit}: the captured build's UiElementBase
+//   "inventories" [{hostId, address}]               InvGet; an id not listed reads as not published
 //   "items"       [{entity, path, baseName, uniqueName, rarity (0..3), englishName}]
 //                 ItemRead / ItemEnglishName by entity address
 //   "expect"      what tests check (tools/make_fixture.py writes it; the game never reads it)
 //
-// Everything a reader decodes from memory is decoded here as the host decodes it
-// (plugin_manager/bridge/Bridge_Ui.cpp): UiRead's child count (<= 4096, valid first pointer), the
-// parent check, the visible / modify bits, ComputeScreenRect(s)' recursive formula with the base
-// resolution and the cull, ReadStdWString's bounds, FindElements' breadth-first search.
+// Every UI call decodes the captured memory as the host does (plugin_manager/bridge/Bridge_Ui.cpp): UiRead's
+// child count (<= 4096, valid first pointer), the parent check, the visible / modify bits,
+// ComputeScreenRect(s)' recursive formula with the base resolution and the cull, ReadStdWString's bounds,
+// FindElements' breadth-first search (below the root the caller names: root 0 finds nothing, as in HostGame).
 #include "FixtureGame.h"
 
 #include <algorithm>
@@ -69,10 +63,10 @@ constexpr uint32_t kMaxHeaderBytes = 1u << 20;
 constexpr uint32_t kMaxRegions = 2000000;
 constexpr uint64_t kMaxRegionBytes = 256ull << 20;
 constexpr int kMaxRectDepth = 32;          // the host's GetUnScaledPosition depth limit
-constexpr int kHostMaxChildren = 4096;     // ui_read / ui_enumerate_children
-constexpr int kFindMaxDepth = 32;          // UiSearch::kMaxDepth
-constexpr int kFindBudget = 4000;          // UiSearch::kNodeBudget
-constexpr size_t kFindChildLimit = 2048;   // UiSearch::kChildScanLimit
+constexpr int kHostMaxChildren = 4096;     // ui_read / ui_enumerate_children: a longer list reads as no children
+constexpr int kFindMaxDepth = 32;          // PluginSdkLogic::UiSearch::kMaxDepth
+constexpr int kFindBudget = 4000;          // ... kNodeBudget
+constexpr size_t kFindChildLimit = 2048;   // ... kChildScanLimit
 constexpr int64_t kMaxStringUnits = 1000;  // ReadStdWString
 
 struct UiLayout {
@@ -98,8 +92,9 @@ struct Data {
     GameStatus status;
     PlayerInfo player;
     uint64_t moduleBase = 0, moduleSize = 0, gameUiRoot = 0, inventoryPanelRoot = 0;
-    uint32_t hostTreePanelSlot = 0;        // 0 = use status.treeVisible
-    std::unordered_map<int, InvSnapshot> inventories;   // by host id; snapshot.info = InvGet's answer
+    bool treeVisible = false;              // status.treeVisible
+    uint32_t hostTreePanelSlot = 0;        // 0 = use treeVisible
+    std::unordered_map<int, InvInfo> inventories;   // by host id
     std::unordered_map<uint64_t, ItemEntry> items;
 };
 
@@ -218,13 +213,12 @@ void ParseHeader(const json& h, Data& d) {
     const json& s = h.value("status", json::object());
     d.status.attached = Bool(s, "attached", true);
     d.status.inGame = Bool(s, "inGame", true);
-    d.status.treeVisible = Bool(s, "treeVisible", false);
+    d.treeVisible = Bool(s, "treeVisible", false);
     d.status.areaSerial = U64(s, "areaSerial", 1);
 
     const json& p = h.value("player", json::object());
     d.player.valid = Bool(p, "valid", false);
     d.player.level = Int(p, "level");
-    d.player.name = Str(p, "name");
     d.player.path = Str(p, "path");
 
     const json& m = h.value("module", json::object());
@@ -241,45 +235,11 @@ void ParseHeader(const json& h, Data& d) {
     if (invs.is_array()) {
         for (const json& e : invs) {
             if (!e.is_object()) continue;
-            InvSnapshot snap;
-            InvInfo& info = snap.info;
+            InvInfo info;
             info.valid = true;
             info.hostId = Int(e, "hostId");
             info.address = U64(e, "address");
-            info.boxesX = Int(e, "boxesX");
-            info.boxesY = Int(e, "boxesY");
-            const json grid = e.value("grid", json());
-            if (grid.is_array() && grid.size() == 3 && grid[0].is_number() && grid[1].is_number() && grid[2].is_number()) {
-                info.gridValid = true;
-                info.gridX = grid[0].get<float>();
-                info.gridY = grid[1].get<float>();
-                info.cell = grid[2].get<float>();
-            }
-            snap.supported = true;
-            const json& scan = e.value("scan", json());
-            if (scan.is_object()) {
-                snap.supported = Bool(scan, "supported", true);
-                snap.ready = Bool(scan, "ready", true);
-                snap.scanStamp = U64(scan, "stamp", 1);
-                snap.areaSerial = U64(scan, "areaSerial", d.status.areaSerial);
-                const json& items = scan.value("items", json::array());
-                if (items.is_array()) {
-                    for (const json& it : items) {
-                        if (!it.is_object()) continue;
-                        InvItem item;
-                        item.entity = U64(it, "entity");
-                        item.slotX = Int(it, "x");
-                        item.slotY = Int(it, "y");
-                        item.w = Int(it, "w");
-                        item.h = Int(it, "h");
-                        item.path = Str(it, "path");
-                        item.baseName = Str(it, "baseName");
-                        item.uniqueName = Str(it, "uniqueName");
-                        snap.items.push_back(std::move(item));
-                    }
-                }
-            }
-            d.inventories[info.hostId] = std::move(snap);
+            d.inventories[info.hostId] = info;
         }
     }
     const json& items = h.value("items", json::array());
@@ -500,20 +460,20 @@ public:
     int ClientW() const { return m_clientW; }
     int ClientH() const { return m_clientH; }
 
-    // ---- IGame ----
     GameStatus Status() override {
         GameStatus s = m_d->status;
         s.clientW = static_cast<float>(m_clientW);
         s.clientH = static_cast<float>(m_clientH);
-        if (m_d->hostTreePanelSlot != 0) {
-            uint64_t panel = 0;
-            RawEl e;
-            s.treeVisible = m_d->gameUiRoot != 0 && Mem(m_d->gameUiRoot + m_d->hostTreePanelSlot, &panel, 8) && panel != 0 &&
-                            ReadEl(panel, e) && Bit(e.flags, m_d->ui.visibleBit);
-        }
         return s;
     }
     PlayerInfo Player() override { return m_d->player; }
+    bool TreeVisible() override {
+        if (m_d->hostTreePanelSlot == 0) return m_d->treeVisible;
+        uint64_t panel = 0;
+        RawEl e;
+        return m_d->gameUiRoot != 0 && Mem(m_d->gameUiRoot + m_d->hostTreePanelSlot, &panel, 8) && panel != 0 && ReadEl(panel, e) &&
+               Bit(e.flags, m_d->ui.visibleBit);
+    }
     uint64_t ModuleBase() override { return m_d->moduleBase; }
     uint64_t ModuleSize() override { return m_d->moduleSize; }
 
@@ -573,7 +533,6 @@ public:
 
     std::vector<uint64_t> UiFind(uint64_t root, const char* controlName, int maxDepth, bool visibleOnly, int maxResults) override {
         std::vector<uint64_t> found;
-        if (root == 0) root = m_d->gameUiRoot;
         if (root == 0 || controlName == nullptr || controlName[0] == '\0' || maxDepth < 0 || maxResults <= 0) return found;
         const std::string want = controlName;
         const int depthLimit = std::min(maxDepth, kFindMaxDepth);
@@ -606,15 +565,7 @@ public:
 
     InvInfo InvGet(int hostId) override {
         const auto it = m_d->inventories.find(hostId);
-        return it == m_d->inventories.end() ? InvInfo{} : it->second.info;
-    }
-    void InvScan(int) override {}
-    InvSnapshot InvRead(int hostId) override {
-        const auto it = m_d->inventories.find(hostId);
-        if (it != m_d->inventories.end()) return it->second;
-        InvSnapshot s;
-        s.supported = true;
-        return s;
+        return it == m_d->inventories.end() ? InvInfo{} : it->second;
     }
     ItemInfo ItemRead(uint64_t entity) override {
         const auto it = m_d->items.find(entity);
@@ -693,7 +644,7 @@ private:
         return {sx, sy};
     }
 
-    // Bridge_Ui.cpp GetUnScaledPositionMemo.
+    // Bridge_Ui.cpp UiRect::GetUnScaledPosition.
     Pos Unscaled(const RawEl& e, std::unordered_map<uint64_t, Pos>& memo, int depth) {
         Pos pos{e.relX, e.relY};
         if (e.parent == 0 || depth > kMaxRectDepth) return pos;

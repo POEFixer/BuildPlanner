@@ -1,11 +1,10 @@
-// BuildPlanner - the Gear tab
+// TabGear.cpp - the Gear tab: the gear set in effect, slot by slot: the build's item, what the character wears and
+// the verdict; a row opens to the item's mods. Jewels and the other slots the game has no equipment slot for
+// follow in a second card.
 // BP_TESTS_EXCLUDE: ImGui + the plugin SDK; not built into tests/.
-// TabGear.cpp - the Gear tab: the gear set in effect, slot by slot: the build's item,
-// what the character wears and the verdict; a row opens to the item's mods. Jewels and the other
-// slots the game has no equipment slot for follow in a second card.
 //
-// The list is a measured grid drawn by hand, not an ImGui table: an opened row must span the columns
-// right of the slot name, and on a narrow page the "equipped" column moves into the opened row.
+// The list is a measured grid drawn by hand, not an ImGui table: an opened row must span the columns right of the
+// slot name, and on a narrow page the "equipped" column moves into the opened row.
 #include <string>
 #include <unordered_set>
 #include <vector>
@@ -22,8 +21,8 @@ using I18n::Tr;
 using I18n::TrF;
 using I18n::TrId;
 
-// Which rows are open: item indices of the build named by g_openOwner (a pin of the gear set or
-// another build starts with every row closed).
+// Which rows are open, as indices into BuildData::items, for the gear set named by g_openOwner (another set or
+// build starts with every row closed).
 std::unordered_set<int> g_open;
 std::string g_openOwner;
 
@@ -32,11 +31,11 @@ struct GearRow {
     int item = -1;                               // index into BuildData::items
     bool hasVerdict = false;                     // an equipment slot (the other rows have no verdict)
     SlotMatch match = SlotMatch::NoBuildItem;
-    // Match, but only by the base type: a rare or magic item under another name than the build's
-    // (shown::SameBaseOnly, the build item card's rule too). "Worn" beside another name would read as
-    // a mistake, and the mods are the player's to compare.
+    // Match, but only by the base type (shown::SameBaseOnly).
     bool sameBase = false;
-    std::string equipped;                        // what the character wears there ("" nothing / unknown)
+    std::string equipped;                        // what the character wears: with a Match the item that made it, else
+                                                 // what the slot holds ("" nothing / unknown)
+    std::string elsewhere;                       // Match in another ring or charm slot: that slot, as a sentence
 };
 
 const char* VerdictText(SlotMatch m, bool sameBase = false) {
@@ -81,10 +80,10 @@ const char* RarityText(Rarity r) {
     return Tr("rarity_normal");
 }
 
-// The opened part of a row: what kind of item it is, then its lines as the item shows them.
+// The opened part of a row.
 void ItemDetails(const BuildItem& item, const GearRow& row, bool showEquipped, bool showVerdict) {
     const ImU32 dim = sui::DimColor();
-    // The lines sit close together, like on an item: a quarter of the usual spacing.
+    // The lines sit close together, like on an item.
     const ImGuiStyle& style = ImGui::GetStyle();
     const sui::ItemSpacing tight(ImVec2(style.ItemSpacing.x, PluginUi::SnapPx(style.ItemSpacing.y * 0.25f)));
     const float ruleGap = PluginUi::SnapPx(sui::Em() * 0.45f);
@@ -95,7 +94,6 @@ void ItemDetails(const BuildItem& item, const GearRow& row, bool showEquipped, b
         if (!item.name.empty() && !item.base.empty()) facts += " " + item.base;
         const auto add = [&facts](const std::string& part) { facts += "  -  " + part; };
         if (item.quality > 0) add(TrF("gear_quality", {{"n", std::to_string(item.quality)}}));
-        // A count, as the build item card and the game show it, never PoB's notation ("S S").
         if (const int sockets = shown::CountSockets(item.sockets); sockets > 0) add(TrF("gear_sockets", {{"n", std::to_string(sockets)}}));
         if (item.itemLevel > 0) add(TrF("gear_item_level", {{"n", std::to_string(item.itemLevel)}}));
         if (item.levelReq > 0) add(TrF("gear_level_req", {{"n", std::to_string(item.levelReq)}}));
@@ -114,7 +112,6 @@ void ItemDetails(const BuildItem& item, const GearRow& row, bool showEquipped, b
         ImGui::TextUnformatted(line.text.c_str());
     }
     if (!item.implicits.empty() && !item.explicits.empty()) {
-        // A short rule between the implicit and the explicit block, as on the item itself.
         const ImVec2 pos = ImGui::GetCursorScreenPos();
         const float y = PluginUi::SnapPx(pos.y + ruleGap * 0.5f);
         ImGui::GetWindowDrawList()->AddLine(ImVec2(pos.x, y), ImVec2(pos.x + sui::Em() * 8.0f, y), theme::WithAlpha(dim, 0.45f));
@@ -136,6 +133,7 @@ void ItemDetails(const BuildItem& item, const GearRow& row, bool showEquipped, b
             ImGui::TextUnformatted(VerdictTip(row.match, row.sameBase));
         }
         const sui::TextColor c(dim);
+        if (!row.elsewhere.empty()) ImGui::TextUnformatted(row.elsewhere.c_str());
         if (!row.equipped.empty()) ImGui::TextUnformatted(TrF("gear_equipped_line", {{"name", row.equipped}}).c_str());
         else if (!showVerdict) ImGui::TextUnformatted(row.match == SlotMatch::Empty ? Tr("gear_equipped_nothing") : Tr("gear_equipped_unknown"));
     }
@@ -164,11 +162,10 @@ void GearGrid(const char* id, const std::vector<GearRow>& rows, const StoredBuil
             verdictW = (std::max)(verdictW, sui::PillSize(VerdictText(m)).x);
         verdictW = (std::max)(verdictW, sui::PillSize(VerdictText(SlotMatch::Match, true)).x);
     }
-    // The "equipped" column needs a wide page; on a narrow one that line moves into the opened row.
     const bool wide = verdicts && full >= sui::Em() * 44.0f;
     const float itemX = padX + arrowW + labelW + gap;
-    // And where even the verdict pill would squeeze the item's name, the row shows a dot in the
-    // verdict's colour and the opened row says it in words.
+    // Where even the verdict pill would squeeze the item's name, the row shows a dot in the verdict's colour and
+    // the opened row says it in words.
     const bool dots = verdicts && !wide && padX + inner - verdictW - gap - itemX < sui::Em() * 10.0f;
     if (dots) verdictW = lineH;
     const float verdictX = padX + inner - verdictW;
@@ -209,7 +206,6 @@ void GearGrid(const char* id, const std::vector<GearRow>& rows, const StoredBuil
         const float y = ImGui::GetCursorPosY();
         if (index % 2 == 1) rowFill(ImGui::GetColorU32(ImGuiCol_TableRowBgAlt));
 
-        // The whole line is the button that opens the row.
         if (ImGui::Selectable("##row", false, ImGuiSelectableFlags_AllowOverlap, ImVec2(full, rowH))) {
             if (open) g_open.erase(row.item);
             else g_open.insert(row.item);
@@ -239,7 +235,8 @@ void GearGrid(const char* id, const std::vector<GearRow>& rows, const StoredBuil
             } else {
                 sui::Pill(VerdictText(row.match, row.sameBase), VerdictColor(row.match));
             }
-            PluginUi::Tip(VerdictTip(row.match, row.sameBase));
+            if (row.elsewhere.empty()) PluginUi::Tip(VerdictTip(row.match, row.sameBase));
+            else PluginUi::Tip((VerdictTip(row.match, row.sameBase) + ("\n" + row.elsewhere)).c_str());
         }
         ImGui::SetCursorPos(ImVec2(x0, y + rowH));
 
@@ -278,7 +275,6 @@ void DrawTabGear(App& app) {
     const std::shared_ptr<const GameView> view = app.View();
     const bool openAll = app.DemoMode() && app.DemoOpenAll();
 
-    // Open rows belong to one gear set of one build.
     const std::string owner = build->id + "/" + std::to_string(a.sets.itemSet);
     if (owner != g_openOwner) {
         g_openOwner = owner;
@@ -294,15 +290,16 @@ void DrawTabGear(App& app) {
         row.item = slot.itemIndex;
         row.hasVerdict = true;
         row.match = slot.match;
-        row.equipped = slot.equipped;
-        // The rule the build item card over the game uses too (GearShown.h).
+        row.equipped = slot.match == SlotMatch::Match ? slot.matched : slot.equipped;
+        if (slot.match == SlotMatch::Match && slot.wornIn != info.slot)
+            row.elsewhere = TrF("gear_other_slot", {{"slot", GearSlotText(slot.wornIn)}});
         if (slot.itemIndex < static_cast<int>(build->items.size()))
-            row.sameBase = shown::SameBaseOnly(build->items[static_cast<size_t>(slot.itemIndex)], slot.match, slot.equipped);
+            row.sameBase = shown::SameBaseOnly(build->items[static_cast<size_t>(slot.itemIndex)], slot.match, slot.matched);
         worn.push_back(std::move(row));
     }
-    // Every socket of the tree is named "Jewel Socket": tree jewels are numbered once, in the stage's
-    // tree order (its sockets that hold a jewel, sorted by node id), whether the item set names one
-    // ("Jewel <node id>") or only the tree does; an id the tree does not list follows after them.
+    // Tree jewels are numbered once, in the stage's tree order (its sockets that hold a jewel, sorted by node id),
+    // whether the item set names one ("Jewel <node id>") or only the tree does; an id the tree does not list
+    // follows after them.
     std::vector<uint16_t> jewelIds;
     if (const BuildSpec* spec = a.Spec())
         for (const SpecSocket& s : spec->sockets)
@@ -314,9 +311,8 @@ void DrawTabGear(App& app) {
         return static_cast<int>(jewelIds.size());
     };
     if (const BuildItemSet* set = a.ItemSet()) {
-        // Slots Path of Building names but the game has no equipment slot for (jewels, limbs): in the
-        // program language like every other slot name, PoB's own identifier only when it is none of
-        // PoB's patterns (shown::ParsePobSlotName).
+        // Slots Path of Building names but the game has no equipment slot for (jewels, limbs): PoB's own identifier
+        // only when it is none of the known patterns (shown::ParsePobSlotName).
         for (const BuildItemSlot& s : set->slots) {
             if (s.itemIndex < 0 || GearSlotFromPobName(s.name) != kNoGearSlot) continue;
             GearRow row;
@@ -354,7 +350,6 @@ void DrawTabGear(App& app) {
             PluginUi::Hint(Tr("gear_no_set"));
         } else {
             sui::Clipped(TrF("gear_set_line", {{"set", SetTitle(*build, a.sets.itemSet)}}), sui::AccentColor());
-            // What the comparison stands on.
             const GearState& gear = *view->gear;
             if (gear.itemsKnown && advice.withItem > 0) {
                 const bool all = advice.matching == advice.withItem;

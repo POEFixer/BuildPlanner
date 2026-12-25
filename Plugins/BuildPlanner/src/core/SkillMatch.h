@@ -1,24 +1,32 @@
 #pragma once
 // BuildPlanner - the character's skills and supports vs the build's skill set
-// SkillMatch.h - the build's skill set against the character's skills and their socketed supports
-// as one data source for the Skills panel marks, the "Build skills" window and the Skills
-// tab. Pure, deterministic, no SDK, never throws.
+// SkillMatch.h - the build's skill set against the character's skills and their socketed supports: one data
+// source for the Skills panel marks, the "Build skills" window, the Skills tab and the Gemcutting card.
+// Pure, deterministic, no SDK, never throws.
 //
-// What a "group" shows: its main skill = the mainActive-th enabled non-support gem (the first
-// non-support gem when that is disabled or out of range; a group without any active gem is left
-// out), its supports = the group's other enabled gems, in PoB order: the support gems and an active gem
-// the build keeps in a meta gem's socket (Bone Cage in Cast on Critical). Disabled groups are left out;
-// granted groups (GroupSource other than Gems) only when `includeGranted`.
+// What a "group" shows: its main skill = the enabled meta gem of the group when the gem table knows one
+// (GemInfo::meta: in the game it is the skill gem and the skill it triggers sits in its socket, whichever of
+// them the author selected in Path of Building to see its damage; of several the mainActive one), else the
+// mainActive-th of the group's non-support gems, disabled ones counted (Types.h), else (that one disabled
+// or the index out of range) the first enabled non-support gem; a group without an enabled non-support gem
+// is left out. Its supports = the group's other enabled gems, in PoB order: the support gems and an active
+// gem the build keeps in a meta gem's socket (Bone Cage in Cast on Critical). Disabled groups are left out;
+// granted groups (GroupSource other than Gems) only when `includeGranted`, and Path of Building's generated
+// copy of a skill another group is about (a granted group of nothing but the skill gem) only when the
+// character has a further copy of that skill.
 //
 // Matching a build gem to a character gem: by gem id (NormalizeGemId of BuildGem::gemId against
-// CharGem::gemId: the same string in PoB and in the game); when the build gem has no id, by name
-// (English, case-insensitive) against CharGem::name. Several groups with the same main skill: the
-// first group takes the character's first such skill, the next group the next one.
+// CharGem::gemId: the same string in PoB and in the game); when the build gem has no id, by its English
+// name (case-insensitive) against CharGem::name, which is English on an English client only. Several groups
+// or several copies of one skill: the pairs that fit best go first: the most gems of the group socketed
+// (another tier counts half), then a group and a skill of the same source (granted with item-granted, own
+// with own), then PoB's group order; of the copies left for one group the one that is exactly the group's,
+// then the character's skill order. Generated copies take what is left.
 //
 // Sockets of a matched skill, each filled socket once, in this order:
-//   1. InBuild    the socketed gem is one of the group's enabled gems OTHER than the main one: a
-//                 support of the group, or an active gem the build keeps in a meta gem's socket (a
-//                 curse inside Blasphemy is not "not in the build");
+//   1. InBuild    the socketed gem is one of the group's enabled gems OTHER than the main one, an active
+//                 gem in a meta gem's socket included. Each build gem stands for one socket at most: a
+//                 second socketed copy is NotInBuild;
 //   2. OtherTier  it is another tier of a support of the group that is not matched yet
 //                 (SameGemOtherTier over GemData; without gem data: SplitGemTier of the two English
 //                 names, when the character gem has one): "Multishot I" where the build has
@@ -64,7 +72,6 @@ struct GroupAdvice {
     Attr color = Attr::None;      // the main gem's colour (GemData; None unknown)
     bool granted = false;         // GroupSource != Gems
     Have have = Have::Unknown;    // the character has this skill
-    int charSkill = -1;           // index into SkillsState::skills when have == Yes, else -1
     std::vector<SupportAdvice> supports;   // the group's enabled gems but the main one, PoB order
 };
 
@@ -80,10 +87,6 @@ enum class SocketMark : uint8_t {
 struct CharSkillAdvice {
     int group = -1;                    // index into SkillAdvice::groups of the build group it matches, -1 none
     std::vector<SocketMark> sockets;   // one per socket of the skill (CharSkill::supports order)
-    // Parallel to `sockets`: the index into that group's GroupAdvice::supports of the build support
-    // the socket's gem stands for (InBuild: that gem; OtherTier: the tier the build wants); -1 for an
-    // empty socket and NotInBuild.
-    std::vector<int> socketWant;
     std::vector<int> add;              // indices into that group's supports: in the build, matched by NO
                                        // socket (neither InBuild nor OtherTier), PoB order
     std::vector<int> upgrade;          // indices into that group's supports: matched only as OtherTier

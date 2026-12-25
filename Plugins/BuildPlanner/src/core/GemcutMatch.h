@@ -7,11 +7,11 @@
 //
 // The column's tabs (GemcutState::tabs) the character's skill list lacks (a tab whose entity is no
 // CharGem::entity; every tab while the character's skills are not known: the weapons' default attacks,
-// Parry, Raise Shield, Feasting Blade) are paired with the build's groups as SkillMatch pairs skills:
-// in column order, each such tab takes the first group, in PoB order, whose main gem has the tab's id
-// (NormalizeGemId on both sides: "Gem/" and "Gems/" are one gem) and that neither a character's skill
-// (GroupAdvice::have == Yes) nor an earlier tab took. A group a tab took is one the character has; its
-// sockets are not known.
+// Parry, Raise Shield, Feasting Blade) are paired with the build's groups by order alone (their sockets
+// are not known, so SkillMatch's rule cannot be used): in column order, each such tab takes the first
+// group, in PoB order, whose main gem has the tab's id (NormalizeGemId on both sides: "Gem/" and "Gems/"
+// are one gem) and that neither a character's skill (GroupAdvice::have == Yes) nor an earlier tab took. A
+// group a tab took is one the character has.
 //
 // The card follows the window's left column:
 //   a skill selected   the build's group of that skill: the character's skill whose gem entity is the
@@ -31,8 +31,8 @@
 //                      never calls a build "complete" for skills it lacks. A group without a support
 //                      gem is none of the three (nothing of it to cut: PoB's generated groups).
 // Only SUPPORT gems are listed (BuildGem::support): an active gem the build keeps in a meta gem's socket
-// (Bone Cage in Cast on Critical) cannot be cut from an Uncut Support Gem; it neither shows as a chip
-// nor keeps a skill from being complete here.
+// (Bone Cage in Cast on Critical) cannot be cut from an Uncut Support Gem, so it is no chip and does not
+// keep a skill from being complete here.
 // Chip order: Add, then OtherTier, then Socketed; Path of Building's order inside each.
 //
 // Tile marks (only while GemcutState::tilesKnown; a tile's gem is GemTile::gemId):
@@ -43,7 +43,6 @@
 //                      support socketed in the skill. A tile that would get two marks keeps the
 //                      first of Socketed, Add, OtherTier.
 //   "All Gems"         Add on the tile of every support some listed row still needs. Nothing else.
-// (A support listed in no chip gets no mark.)
 //   NotInBuild         none.
 // Marks are listed Add first, then Socketed, then OtherTier (tile order inside each) and cut at
 // kMaxGemcutMarks (what ReadGemcutFrame reads in one frame).
@@ -95,29 +94,27 @@ struct GemcutTileMark {
     GemcutMark mark = GemcutMark::None;
 };
 
-// The most tiles marked at once (ReadGemcutFrame reads no more in a frame).
 inline constexpr size_t kMaxGemcutMarks = kMaxGemcutFrameTiles;
 
 struct GemcutAdvice {
     GemcutCard card = GemcutCard::None;
 
-    // ---- Skill ----
+    // Skill:
     int group = -1;                       // index into SkillAdvice::groups
-    int charSkill = -1;                   // index into SkillsState::skills when found by the entity, else -1
-    bool byGemId = false;                 // found by the gem id only: nothing socketed is known
+    bool byGemId = false;                 // found by its tab or gem id, not by the entity: nothing socketed is known
     std::vector<GemcutChip> chips;        // every support of the group: Add, OtherTier, Socketed
     bool complete = false;                // no chip is Add or OtherTier (every support socketed)
 
-    // ---- Skill and NotInBuild: the skill's name as shown ----
+    // Skill and NotInBuild: the skill's name as shown.
     std::string name;                     // Skill: the build's (GroupAdvice::name); NotInBuild: the game's
     Attr color = Attr::None;              // the skill gem's colour (GemData; None unknown)
 
-    // ---- AllGems ----
+    // AllGems:
     std::vector<GemcutRow> rows;          // PoB order
     int completeSkills = 0;               // skills the character has with every support socketed (no row)
     int missingSkills = 0;                // skills of the build the character does not have (no row)
 
-    // ---- tile marks ----
+    // Tile marks:
     std::vector<GemcutTileMark> tiles;    // each tile at most once
     std::vector<int> wantedTiles;         // parallel to `tiles`: ReadGemcutFrame's `wantedTiles`
     uint64_t tilesSerial = 0;             // GemcutState::tilesSerial the marks index into

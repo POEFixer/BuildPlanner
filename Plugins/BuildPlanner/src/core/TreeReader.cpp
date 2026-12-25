@@ -1,8 +1,5 @@
-// BuildPlanner - the passive tree panel (reader)
-// TreeReader.cpp - see TreeReader.h. Reads the game READ-ONLY through IGame; every count, pointer and
-// float that comes from the game is checked before it is used.
-//
-// Rules this file adds to the header's contract (tools/make_fixture.py mirrors the walk read for read):
+// See TreeReader.h. Rules this file adds to the header's contract (tools/make_fixture.py mirrors the walk
+// read for read):
 //   - A panel candidate is an element of unscaled size 2560 x 1600 (+-1) with 1..64 children; its
 //     canvas is the child with >= 1000 children (child Offsets::canvasChildIndex first, else the one
 //     with the most). A candidate passes only when a sample of the canvas' grandchildren (24 canvas
@@ -12,16 +9,21 @@
 //     1..256 children of its own is a group inside a container (the ascendancy container): its
 //     children are the candidates instead. A node's own children (a socketed jewel) are never walked.
 //   - Elements whose ids name kNodeOnlyImage / kNodeClassStart passives (the mastery art) count as
-//     resolved but are not in the table: nothing is drawn or allocated there. So do the quest-reward
-//     passives of the game list (the tree data has no node for them), and their children are never
-//     walked as a group. An id met twice keeps the first element unless only the later one is visible.
-//   - Over 1 % of the walked elements unreadable is a torn read (ReadFailed, retried), not a mismatch.
+//     resolved but are not in the table: nothing is drawn or allocated there. So do quest-reward passives of
+//     the game list without a node in the tree data; the children of one are never walked as a group. An id met twice keeps the first element unless only the later
+//     one is visible.
+//   - Over 1 % of the walked elements unreadable, or one group whose children are not as many as its
+//     element says, is a torn read (ReadFailed, retried), not a mismatch.
+//   - The walk keeps the child count of every canvas child and of the groups inside a container; an
+//     element there without an id and without children counts as such a group, one not filled yet. While
+//     the tree is open a few of them are read again with every revalidation, in rotation, the container
+//     and its groups first when the panel opens: another count (a group the game had not filled yet, a
+//     container it built again), or an element readable now that was not, drops the table and walks
+//     again, at most once in 5 s.
 //   - The occluders are the panel's children other than the canvas covering 0..25 % of the panel; the
 //     table lists the visible ones (largest first), refreshed every tick while the tree is open.
-//   - The HUD's parts are found by control name (UiFind depth 1 from the panel root, the HUD
-//     and its side frames) with the table; while the tree is open the HUD's visible bit is read every
-//     tick, a HUD not found is looked for again every second, and the tooltip source (GearReader.h) is
-//     checked every 2 s. A change publishes a copy, like the occluders.
+//   - While the tree is open the HUD's visible bit is read every tick, a HUD not found is looked for again
+//     every second, and the tooltip source (GearReader.h) is checked every 2 s.
 #include "TreeReader.h"
 
 #include <algorithm>
@@ -45,14 +47,16 @@ constexpr float kOccluderMaxShare = 0.25f;
 constexpr int64_t kRevalidateMs = 250;
 constexpr int64_t kVisibilityRefreshMs = 1000;
 constexpr size_t kRevalidateProbes = 4;
+constexpr size_t kCountsPerPass = 16;         // child counts read again per revalidation (about 25 s for all)
+constexpr int64_t kCountRebuildMs = 5000;     // a layer whose counts keep changing costs one walk in this time
+constexpr int kUnreadableCount = -1;          // CountedElement::childCount when the walk could not read it
 constexpr float kMinScale = 1e-4f, kMaxScale = 50.0f;
 constexpr float kMaxCoord = 1e7f, kMaxNodeSize = 1e5f;
 constexpr int64_t kHudRetryMs = 1000;
 constexpr int64_t kTooltipSourceMs = 2000;
-// A DataMismatch found on a canvas is trusted this long while the canvas stands unchanged: the
-// verdict depends only on the tree data and the UI, so re-walking it every 2 s cost ~20k
-// host calls for nothing. The full walk still runs once a minute, so a UI that was not yet complete
-// when it was walked cannot keep a wrong verdict for the whole session.
+// A DataMismatch found on a canvas is trusted this long while the canvas stands unchanged: the verdict
+// depends only on the tree data and the UI, and a full walk costs ~20k host calls. It still runs once a
+// minute, so a UI that was not complete when it was walked cannot keep a wrong verdict for the session.
 constexpr int64_t kMismatchRewalkMs = 60000;
 constexpr float kMaxHudCoord = 1e6f;
 
@@ -79,8 +83,8 @@ uint32_t KnownIndex(const PassiveTree& tree, std::optional<uint16_t> id) {
     return id ? tree.IndexOf(*id) : kNoIndex;
 }
 
-// A quest-reward passive of the game list that the tree data has no node for: the game draws it on
-// the tree (1.0: node kind 9), the data cannot, so it resolves without a table entry.
+// A quest-reward passive of the game list. The game draws it on the tree (1.0: node kind 9); where the tree
+// data has no node for it, it resolves without a table entry.
 bool IsGameQuestPassive(const PassiveTree& tree, std::optional<uint16_t> id) { return id && tree.game.IsQuest(*id); }
 
 // The first element below `under` (depth 1, hidden ones too) with this control name; 0 = none.
@@ -115,7 +119,7 @@ bool UsableHudRect(const Rect& r) {
 
 struct BuildResult {
     TreeProblem problem = TreeProblem::NoPanel;
-    std::shared_ptr<TreeTable> table;   // set for None and for the diagnostics of a mismatch
+    std::shared_ptr<TreeTable> table;   // what the walk made, also for a problem's diagnostics; null without a walk
 };
 
 } // namespace
@@ -139,7 +143,6 @@ struct TreeReaderImpl {
             t->panel = diag->panel;
             t->canvas = diag->canvas;
             t->canvasW = diag->canvasW;
-            t->canvasH = diag->canvasH;
             t->canvasChildren = diag->canvasChildren;
             t->ascendancy = diag->ascendancy;
             t->candidates = diag->candidates;
@@ -159,8 +162,19 @@ struct TreeReaderImpl {
     static void DropTable(TreeReader& r) {
         r.m_table.reset();
         r.m_occluderCandidates.clear();
+        r.m_mayHide.clear();
+        r.m_counted.clear();
+        r.m_countedAt = 0;
         r.m_probe = 0;
         r.m_mismatch.reset();
+    }
+
+    // May the game show or hide this passive's element while the table stands? The passives that appear
+    // with an unlock node, a warband pick or the choice they are an option of, and those without any
+    // link, which an item grants (a Sinister Jewel Socket, an anointed notable). A linked passive of the
+    // tree shown never hides.
+    static bool MayHide(const Node& n) {
+        return n.Is(kNodeConstrained | kNodeVariantRequired | kNodeMultipleChoiceOption) || n.links.empty();
     }
 
     // Does the remembered DataMismatch still stand: the same tree data, the same panel root, the panel
@@ -220,7 +234,6 @@ struct TreeReaderImpl {
         t->panel = panel;
         t->canvas = canvas;
         t->canvasW = ce.w;
-        t->canvasH = ce.h;
         t->viaShortcut = viaShortcut;
         res.table = t;
 
@@ -230,6 +243,9 @@ struct TreeReaderImpl {
             res.problem = TreeProblem::ReadFailed;
             return res;
         }
+
+        // The child counts CountsStand reads again: the containers with their groups, then everything else.
+        std::vector<TreeReader::CountedElement> inner, outer;
 
         std::vector<TreeNodeUi> found;
         std::vector<uint32_t> slot(tree.nodes.size(), kNoIndex);   // tree index -> index into `found`
@@ -280,14 +296,25 @@ struct TreeReaderImpl {
             ++walked;
             if (!cE.valid) {
                 ++unreadable;
+                outer.push_back({c, kUnreadableCount});
                 continue;
             }
-            if (!GroupLike(cE)) continue;
-            for (const uint64_t k : g.UiChildren(c)) {
+            if (!GroupLike(cE)) {
+                outer.push_back({c, cE.childCount});
+                continue;
+            }
+            const std::vector<uint64_t> kids = g.UiChildren(c);
+            if (kids.size() != static_cast<size_t>(cE.childCount)) {   // failed, or changed since the element read
+                res.problem = TreeProblem::ReadFailed;
+                return res;
+            }
+            const size_t innerBefore = inner.size();
+            for (const uint64_t k : kids) {
                 const UiElem kE = g.UiRead(k);
                 ++walked;
                 if (!kE.valid) {
                     ++unreadable;
+                    outer.push_back({k, kUnreadableCount});
                     continue;
                 }
                 const std::optional<uint16_t> id = ResolveId(g, r.m_off, k);
@@ -301,11 +328,26 @@ struct TreeReaderImpl {
                     ++candidates;
                     ++resolved;
                 } else if (GroupLike(kE)) {
-                    for (const uint64_t n : g.UiChildren(k)) {
+                    const std::vector<uint64_t> nodesOfGroup = g.UiChildren(k);
+                    if (nodesOfGroup.size() != static_cast<size_t>(kE.childCount)) {
+                        if (!id) {
+                            res.problem = TreeProblem::ReadFailed;
+                            return res;
+                        }
+                        // It names a passive the data does not know, so the list is hardly a group's: one
+                        // unresolved element, however its list reads. The count it gives is the one that
+                        // stands: a list that stays unreadable must not cost a walk at every look.
+                        ++candidates;
+                        outer.push_back({k, kE.childCount});
+                        continue;
+                    }
+                    inner.push_back({k, kE.childCount});
+                    for (const uint64_t n : nodesOfGroup) {
                         const UiElem nE = g.UiRead(n);
                         ++walked;
                         if (!nE.valid) {
                             ++unreadable;
+                            outer.push_back({n, kUnreadableCount});
                             continue;
                         }
                         ++candidates;
@@ -321,8 +363,10 @@ struct TreeReaderImpl {
                     }
                 } else {
                     ++candidates;
+                    if (!id) inner.push_back({k, kE.childCount});   // maybe a group the game has not filled yet
                 }
             }
+            (inner.size() > innerBefore ? inner : outer).push_back({c, cE.childCount});
         }
 
         // The ascendancy shown: the most frequent Node::ascendancy among the nodes found.
@@ -393,6 +437,10 @@ struct TreeReaderImpl {
             r.m_occluderCandidates.push_back(o.addr);
             if (o.visible && t->occluders.size() < kMaxPanelOccluders) t->occluders.push_back(o.addr);
         }
+
+        r.m_counted = std::move(inner);
+        r.m_counted.insert(r.m_counted.end(), outer.begin(), outer.end());
+        r.m_countedAt = 0;
 
         t->hud = FindHud(g, root);
         if (t->hud.container != 0) {
@@ -493,8 +541,26 @@ struct TreeReaderImpl {
         return true;
     }
 
-    // While the tree is open: the visible occluders every tick, the constrained nodes' visible bits
-    // once a second (and when the panel opens). A change publishes a copy with a new serial.
+    // The next few child counts of the walk, read again (the file header has the rule). false = one of
+    // them changed: the table may miss passives, or name elements that are gone.
+    static bool CountsStand(TreeReader& r, bool justOpened, int64_t now) {
+        if (now < r.m_countsFromMs) return true;
+        if (justOpened) r.m_countedAt = 0;
+        const size_t n = r.m_counted.size();
+        for (size_t i = 0; i < kCountsPerPass && i < n; ++i) {
+            const TreeReader::CountedElement& c = r.m_counted[r.m_countedAt];
+            const UiElem e = r.m_game.UiRead(c.address);
+            if ((e.valid ? e.childCount : kUnreadableCount) != c.childCount) {
+                r.m_countsFromMs = now + kCountRebuildMs;
+                return false;
+            }
+            r.m_countedAt = (r.m_countedAt + 1) % n;
+        }
+        return true;
+    }
+
+    // While the tree is open: what the file header and TreeReader::Tick say is read again. A change
+    // publishes a copy with a new serial.
     static void Refresh(TreeReader& r, bool justOpened, int64_t now) {
         const TreeTable& t = *r.m_table;
         std::vector<uint64_t> occluders;
@@ -502,7 +568,6 @@ struct TreeReaderImpl {
             const UiElem e = r.m_game.UiRead(o);
             if (e.valid && e.visible && occluders.size() < kMaxPanelOccluders) occluders.push_back(o);
         }
-        // The HUD: its visible bit every tick; looked for again every second while it is not known.
         TreeHud hud = t.hud;
         bool hudVisible = false;
         if (hud.container != 0) {
@@ -526,8 +591,7 @@ struct TreeReaderImpl {
         std::vector<std::pair<size_t, bool>> flips;
         if (justOpened || now - r.m_lastVisibleMs >= kVisibilityRefreshMs || now < r.m_lastVisibleMs) {
             r.m_lastVisibleMs = now;
-            for (size_t i = 0; i < t.nodes.size(); ++i) {
-                if (!t.tree->nodes[t.nodes[i].node].Is(kNodeConstrained)) continue;
+            for (const uint32_t i : r.m_mayHide) {
                 const UiElem e = r.m_game.UiRead(t.nodes[i].element);
                 if (e.valid && e.visible != t.nodes[i].visible) flips.emplace_back(i, e.visible);
             }
@@ -549,7 +613,7 @@ struct TreeReaderImpl {
         const int64_t now = t.nowMs;
         if (!r.m_tree || r.m_tree->Empty()) {
             w.table = Problem(r, TreeProblem::NoTreeData);
-            w.open = t.status.treeVisible;
+            w.open = t.status.inGame && r.m_game.TreeVisible();
             return w;
         }
         const bool areaChanged = r.m_haveArea && t.status.areaSerial != r.m_areaSerial;
@@ -559,6 +623,7 @@ struct TreeReaderImpl {
             if (areaChanged) DropTable(r);
             r.m_wasOpen = false;
             r.m_forceValidate = true;   // a kept table is checked again on the way back
+            r.m_retry.Kick();           // ... and without one the first tick back looks for it, not a later retry
             w.table = Problem(r, TreeProblem::NotInGame);
             return w;
         }
@@ -575,7 +640,7 @@ struct TreeReaderImpl {
             if (due) {
                 r.m_forceValidate = false;
                 r.m_lastValidateMs = now;
-                if (!panel.valid || !Revalidate(r, *r.m_table)) {
+                if (!panel.valid || !Revalidate(r, *r.m_table) || (open && !CountsStand(r, justOpened, now))) {
                     DropTable(r);
                     r.m_retry.Kick();   // the UI was rebuilt: look again now, not after a retry wait
                 }
@@ -589,7 +654,7 @@ struct TreeReaderImpl {
             }
         }
 
-        const bool open = t.status.treeVisible;
+        const bool open = r.m_game.TreeVisible();   // no panel whose own bit could be read
         if (open && !r.m_wasOpen) {   // the panel opened
             r.m_retry.Kick();
             // A remembered mismatch may come from a walk of a tree the game had not finished building:
@@ -616,6 +681,9 @@ struct TreeReaderImpl {
             r.m_retry.Succeeded();
             res.table->serial = r.m_nextSerial++;
             r.m_table = res.table;
+            r.m_mayHide.clear();
+            for (size_t i = 0; i < r.m_table->nodes.size(); ++i)
+                if (MayHide(r.m_tree->nodes[r.m_table->nodes[i].node])) r.m_mayHide.push_back(static_cast<uint32_t>(i));
             r.m_lastValidateMs = now;
             r.m_lastVisibleMs = now;
             r.m_lastHudMs = now;
@@ -643,6 +711,7 @@ void TreeReader::SetTree(std::shared_ptr<const PassiveTree> tree) {
     if (tree == m_tree) return;
     m_tree = std::move(tree);
     TreeReaderImpl::DropTable(*this);
+    m_countsFromMs = 0;
     m_problem.reset();
     m_retry.Kick();
     m_forceValidate = true;
@@ -655,6 +724,7 @@ void TreeReader::Kick() {
 
 void TreeReader::Reset() {
     TreeReaderImpl::DropTable(*this);
+    m_countsFromMs = 0;
     m_problem.reset();
     m_retry = RetryTimer{};
     m_areaSerial = 0;

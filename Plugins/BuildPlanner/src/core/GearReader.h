@@ -6,21 +6,27 @@
 // everything goes through IGame.
 //
 // Two halves, two threads:
-//   WATCHER thread   GearReader::Tick: slot discovery (once per area / when the panel opens) and the
-//                    equipped items. Publishes an immutable GearState.
+//   WATCHER thread   GearReader::Tick: slot discovery (once per area) and the equipped items. Publishes an
+//                    immutable GearState.
 //   RENDER thread    ReadGearFrame: one rect batch over the slot elements, the cursor test, and one
 //                    more rect for the hovered item's tooltip.
 //
-// Discovery: the inventory panel is IGame::InventoryPanelRoot(); slot elements are the
-// parents of the elements named "build_planner_indicator" below it (UiFind, depth 3, hidden ones
-// too); each slot element's [+uiInventoryPtr] is its InventoryStruct and [+uiSlotCell] its
-// (col, row, w, h) inside that inventory; the inventory's [+invDatRow] with the cell gives the
-// GearSlot: GearSlotFromDatRow(row, col, cellRow, Offsets::invRowRing3). Only cell row 0 binds: the
-// Flask1 inventory's hidden, locked second charm row (cells (2..4, 1)) maps to no slot, and when two
-// elements still claim one GearSlot a hidden element never replaces a visible one. Accepted when at
-// least kMinGearSlots (10) of the 18 slots bind. The slot's item element is its child
-// that carries an item entity ([+itemElEntity] with a "Metadata/Items/" path); names and rarity come
-// from IGame::ItemRead(entity): no inventory scan is needed.
+// Discovery: the inventory panel is IGame::InventoryPanelRoot() when that is a child of the GameUI (with a
+// controller it is the GameUI itself: NoPanel); slot elements are the parents of the elements named
+// "build_planner_indicator" below it (UiFind, depth 3, hidden ones too); each slot element's
+// [+uiInventoryPtr] is its InventoryStruct and [+uiSlotCell] its (col, row, w, h) inside that inventory;
+// the inventory's [+invDatRow] with the cell gives the GearSlot: GearSlotFromDatRow(row, col, cellRow,
+// Offsets::invRowRing3). Only cell row 0 binds: the Flask1 inventory's hidden, locked second charm row
+// (cells (2..4, 1)) maps to no slot, and when two elements still claim one GearSlot a hidden element
+// never replaces a visible one. A slot binds only when its cell fits the inventory's TotalBoxes and, for
+// slots with a host id, the host's InvGet(id).address (when it publishes one) is that very
+// InventoryStruct.
+// Items: the equipped entity comes from the slot's InventoryStruct ([+invItems], one entry per cell,
+// row-major; the item whose span covers the slot's cell), never from the UI alone: a slot element of the
+// weapon set that is not displayed draws the other set's items ghosted. The item element is the slot's
+// child whose [+itemElEntity] IS that entity. Names and rarity come from IGame::ItemRead(entity): no
+// inventory scan is needed. Inventory data exists before the panel was ever opened (the item elements,
+// and so the tooltips, do not), so `itemsKnown` does not wait for the first open.
 // Never cache slot positions: the two weapon sets swap position and size when the player toggles the
 // displayed set (the element <-> inventory binding is fixed).
 #include <array>
@@ -38,8 +44,8 @@ namespace bp {
 // Discovery is accepted when at least this many GearSlots have an element.
 inline constexpr int kMinGearSlots = 10;
 
-// ---- the game's own tooltip, from ANY panel ---------------------------------------
-// Shared by the three readers (each frame type carries a GameTooltip). Captures of 2026-11-16:
+// The game's own tooltip, from ANY panel. Shared by the readers (each frame type carries a GameTooltip).
+// What the 0.5.5 captures (2026-11-16) show:
 //   - Every UI element keeps the tooltips the game made for it in a std::vector at [+uiElemTooltips]:
 //     entries of uiTooltipStride bytes, the tooltip element pointer first; that element's ParentPtr is
 //     the element (the owner). Confirmed for inventory item elements (= their [+itemElTooltip]),
@@ -102,7 +108,7 @@ GameTooltip ReadTooltipOf(IGame& game, const TooltipSource& source, uint64_t own
 enum class GearProblem : uint8_t {
     None = 0,
     NotInGame,
-    NoPanel,         // the inventory panel root is unreadable
+    NoPanel,         // the inventory panel is unreadable or no child of the GameUI (the controller UI has none)
     NoSlots,         // fewer than kMinGearSlots slot elements bind to equipment inventories (a patch
                      // moved an offset?)
     ReadFailed
@@ -112,8 +118,8 @@ struct EquippedItem {
     bool present = false;         // false = the slot is empty (the other fields are unset)
     uint64_t entity = 0;
     std::string path;             // BaseItemTypes Id
-    std::string baseName;         // localized base type name
-    std::string uniqueName;       // localized name words (a unique's name; a rare's two-word name)
+    std::string baseName;         // base type name in the game language
+    std::string uniqueName;       // name words, English in every game language (a unique's name; a rare's two words)
     std::string englishName;      // IGame::ItemEnglishName, "" when the host cannot tell
     Rarity rarity = Rarity::Normal;
 
@@ -141,9 +147,8 @@ struct GearState {
     std::array<GearSlotState, kGearSlotCount> slots;   // index = GearSlot
     bool itemsKnown = false;                // `item` of every known slot was read at least once this area
     int boundSlots = 0;                     // diagnostics: how many slots bound
-    uint64_t serial = 0;                    // moves when anything above changes
+    uint64_t serial = 0;                    // moves when anything here changes
     uint64_t itemsSerial = 0;               // moves only when an equipped item changes (the App's match key)
-    // ---- the game's tooltip ----
     TooltipSource tooltipSource;            // for ReadGearFrame's `tooltip` (found per area, checked every 2 s)
 
     const GearSlotState& Slot(GearSlot s) const { return slots[static_cast<size_t>(s)]; }
@@ -154,16 +159,17 @@ class GearReader {
 public:
     GearReader(IGame& game, const Offsets& offsets);
 
-    void Kick();    // rediscover the slots now (the panel opened, the area changed)
+    void Kick();    // rediscover the slots now
     void Reset();
 
     // One watcher tick: the panel's visible bit every time; discovery when needed and allowed by the
-    // retry timer; equipped items when the panel opens and then at most every 250 ms while it is
-    // open (items change rarely). The tooltip pointers are NOT on that cadence: while the panel is
-    // open, tooltipElement of every occupied slot that has none yet is read on EVERY tick (16 ms; one
-    // pointer read per such slot, plus one UiRead for the parent check when it turns non-zero), so
-    // the game's tooltip is known within a frame or two of the first hover. Returns the previous
-    // pointer when nothing changed; never null.
+    // retry timer; equipped items at discovery, when the panel opens, then every 250 ms while it is open
+    // and every 2 s while it is closed (an item that did not change is asked of the host only every 2 s,
+    // every 10 s while the panel is closed). The tooltip pointers are NOT on that cadence: while the panel
+    // is open, tooltipElement of every occupied slot that has none yet is read on EVERY tick (16 ms; one
+    // pointer read per such slot, plus one UiRead for the parent check when it turns non-zero), so the
+    // game's tooltip is known within a frame or two of the first hover. Returns the previous pointer when
+    // nothing changed; never null.
     std::shared_ptr<const GearState> Tick(const WatchTick& t);
 
 private:
@@ -176,25 +182,11 @@ private:
     bool m_wasOpen = false;
     uint64_t m_nextSerial = 1;
     friend struct GearReaderImpl;   // helpers live in GearReader.cpp
-    // ---- implementation state (defined in GearReader.cpp) ----
-    std::shared_ptr<struct GearWork> m_work;
+    std::shared_ptr<struct GearWork> m_work;   // defined in GearReader.cpp
 };
-
-// ---------------------------------------------------------------------------------------------
-// What GearReader.cpp adds to the contract above:
-//   - The equipped entity of a slot comes from the slot's InventoryStruct ([+invItems], one entry
-//     per cell, row-major; the item whose span covers the slot's cell), never from the UI alone: a
-//     slot element of the weapon set that is not displayed draws the other set's items ghosted.
-//     The item element is the slot's child whose [+itemElEntity] IS that entity.
-//   - Inventory data exists before the inventory panel was ever opened (the item elements, and so
-//     the tooltips, do not): the items are also read at discovery and every 2 s while the panel is
-//     closed, so `itemsKnown` does not wait for the first open.
-//   - A slot binds only when its cell fits the inventory's TotalBoxes and, for slots with a host id,
-//     the host's InvGet(id).address (when it publishes one) is that very InventoryStruct.
 
 // One item of an InventoryStruct (cells, exclusive end = x + w).
 struct InvCellItem {
-    uint64_t itemStruct = 0;
     uint64_t entity = 0;
     int x = 0, y = 0, w = 0, h = 0;
 };
@@ -224,7 +216,6 @@ struct GearFrame {
     //   !hoveredHasItem (an empty slot)     left of the slot, top-aligned with it.
     // Always clamped to the client.
     Rect gameTooltip;
-    // ---- the inventory panel and the game's tooltip ----
     Rect panel;                             // the inventory panel (GearState::panel), from the slots' batch;
                                             // ok == false when unreadable
     // The tooltip the game shows now, whatever it belongs to (ReadGameTooltip): an equipped item (it

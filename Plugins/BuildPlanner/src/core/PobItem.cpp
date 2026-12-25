@@ -1,7 +1,5 @@
-// BuildPlanner - Path of Building item text
-// PobItem.cpp - see PobItem.h. A port of the parts of Path of Building's Item:ParseRaw
-// (src/Classes/Item.lua) that do not need its base and mod tables: the header lines, the name / base
-// lines, the variant selection and the mod lines with their {...} tags.
+// See PobItem.h. A port of the parts of Path of Building's Item:ParseRaw (src/Classes/Item.lua) that do not need
+// its base and mod tables.
 #include "PobItem.h"
 
 #include <algorithm>
@@ -37,8 +35,8 @@ bool EqualsI(std::string_view a, std::string_view b) {
 
 bool StartsWith(std::string_view s, std::string_view p) { return s.size() >= p.size() && s.substr(0, p.size()) == p; }
 
-// The first decimal number in `s` (an optional leading '+' or '-' is skipped), saturating at 100000;
-// -1 when there is none.
+// The first run of digits in `s` (text and a sign before it are skipped), saturating at 100000; -1 when
+// there is none.
 int FirstNumber(std::string_view s) {
     size_t i = 0;
     while (i < s.size() && !IsDigit(s[i])) ++i;
@@ -85,7 +83,7 @@ bool SplitSpec(std::string_view line, std::string_view& name, std::string_view& 
     return false;
 }
 
-// "1,2,3" -> the ids listed (positive, at most 3 digits each).
+// "1,2,3" -> the numbers of at most 3 digits, at most 64 of them.
 std::vector<int> IdList(std::string_view s) {
     std::vector<int> out;
     size_t i = 0;
@@ -179,8 +177,6 @@ bool RarityFromPob(std::string_view word, Rarity& out) {
     return true;
 }
 
-bool ParsePobItem(std::string_view text, BuildItem& out) { return ParsePobItem(text, out, PobItemVariants{}); }
-
 bool ParsePobItem(std::string_view text, BuildItem& out, const PobItemVariants& fromXml) {
     out = BuildItem{};
     try {
@@ -230,9 +226,12 @@ bool ParsePobItem(std::string_view text, BuildItem& out, const PobItemVariants& 
             if (!SplitSpec(lines[k], name, value)) continue;
             if (name == "Variant" && variantCount < static_cast<int>(kMaxVariants)) ++variantCount;
             else if (name == "Selected Variant") selected = std::max(FirstNumber(value), 0);
-            for (size_t a = 0; a < 5; ++a) {
-                if (name == std::string("Has ") + std::string(kAltNames[a])) hasAlt[a] = value == "true";
-                else if (name == std::string("Selected ") + std::string(kAltNames[a])) alt[a] = std::max(FirstNumber(value), 0);
+            if (StartsWith(name, "Has ")) {
+                for (size_t a = 0; a < 5; ++a)
+                    if (name.substr(4) == kAltNames[a]) hasAlt[a] = value == "true";
+            } else if (StartsWith(name, "Selected ")) {
+                for (size_t a = 0; a < 5; ++a)
+                    if (name.substr(9) == kAltNames[a]) alt[a] = std::max(FirstNumber(value), 0);
             }
         }
         if (selected == 0) selected = fromXml.variant > 0 ? fromXml.variant : variantCount;

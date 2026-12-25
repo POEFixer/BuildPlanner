@@ -1,10 +1,8 @@
 #pragma once
-// BuildPlanner - what the settings tabs share
+// SettingsCommon.h - what the settings tabs share: RAII scopes for every Begin / End and Push / Pop pair (so
+// an exception thrown between them unwinds the ImGui stacks and the page's one catch sits at a balanced
+// point, Ui.h), and a few measured-layout helpers in the house look of PluginUi.h. RENDER thread only.
 // BP_TESTS_EXCLUDE: ImGui + the plugin SDK; not built into tests/.
-// SettingsCommon.h - what the settings tabs share: RAII scopes for every Begin / End and Push / Pop
-// pair (so an exception thrown between them unwinds the ImGui stacks and the page's one catch sits at
-// a balanced point, Ui.h), and a few measured-layout helpers in the house look of PluginUi.h.
-// Header-only; RENDER thread only.
 #include <algorithm>
 #include <cfloat>
 #include <cstdio>
@@ -19,9 +17,7 @@ namespace bp::sui {
 
 inline float Em() { return ImGui::GetFontSize(); }
 
-// ---------------------------------------------------------------------------------------------
-// Scopes
-// ---------------------------------------------------------------------------------------------
+// ---- Scopes ----
 
 struct Card {
     explicit Card(const char* id) { PluginUi::BeginCard(id); }
@@ -106,7 +102,6 @@ struct TabItem {
     bool open;
 };
 
-// The closed "Diagnostics" card of the kit.
 struct Diagnostics {
     Diagnostics(const char* tip, const char* id) : open(PluginUi::BeginDiagnostics(tip, id)) {}
     ~Diagnostics() {
@@ -118,9 +113,7 @@ struct Diagnostics {
     bool open;
 };
 
-// ---------------------------------------------------------------------------------------------
-// Colours of the page (the live theme's, PluginUi::Colors)
-// ---------------------------------------------------------------------------------------------
+// ---- Colours of the page (the live theme's, PluginUi::Colors) ----
 
 inline ImU32 U32(const ImVec4& c) { return ImGui::ColorConvertFloat4ToU32(c); }
 inline ImU32 GoodColor() { return U32(PluginUi::Colors().Success); }
@@ -142,11 +135,8 @@ inline ImU32 Legible(ImU32 color) {
     return ImGui::ColorConvertFloat4ToU32(c);
 }
 
-// ---------------------------------------------------------------------------------------------
-// Text
-// ---------------------------------------------------------------------------------------------
+// ---- Text ----
 
-// Wrapped text in one colour.
 inline void Wrapped(const char* text, ImU32 color) {
     const TextColor c(color);
     ImGui::PushTextWrapPos(0.0f);
@@ -166,7 +156,6 @@ inline void IconLine(const char* icon, const char* text, ImU32 color) {
 }
 inline void IconLine(const char* icon, const std::string& text, ImU32 color) { IconLine(icon, text.c_str(), color); }
 
-// A warning / an error / a note line (the cause and what to do), wrapped.
 inline void WarnLine(const char* text) { IconLine(ICON_FA_TRIANGLE_EXCLAMATION, text, WarnColor()); }
 inline void WarnLine(const std::string& text) { WarnLine(text.c_str()); }
 inline void ErrorLine(const std::string& text) { IconLine(ICON_FA_CIRCLE_XMARK, text, BadColor()); }
@@ -222,9 +211,7 @@ inline void Caption(const char* text) {
     ImGui::TextUnformatted(text ? text : "");
 }
 
-// ---------------------------------------------------------------------------------------------
-// Layout
-// ---------------------------------------------------------------------------------------------
+// ---- Layout ----
 
 // Keeps the next item on the current line when an item `width` wide still fits right of the last
 // one; otherwise the next item starts a new line. `lineRight` = theme::LineRight() taken before the
@@ -262,8 +249,9 @@ inline void Pill(const char* text, ImU32 color) {
 }
 
 // A chip of the settings page (a support gem, a passive to refund, an attribute count): the pill's
-// look at a chip's size, on the page's own background. theme::Chip is made for the game (a dark plate
-// under the tint): on a light theme it is a dark blot, and a colour made Legible() cannot be read on it.
+// look at a chip's size, on the page's own background. The overlays' chip (theme::DrawMarkChip) is made
+// for the game (a dark plate under the tint): on a light theme it is a dark blot, and a colour made
+// Legible() cannot be read on it.
 inline ImVec2 ChipSize(const char* text) {
     const ImVec2 t = ImGui::CalcTextSize(text ? text : "");
     return ImVec2(PluginUi::SnapPx(t.x + Em() * 0.9f), PluginUi::SnapPx(ImGui::GetTextLineHeight() + Em() * 0.3f));
@@ -290,7 +278,6 @@ inline bool ChipFits(const char* text, float lineRight) {
     return ImGui::GetItemRectMax().x + ImGui::GetStyle().ItemSpacing.x + ChipSize(text).x <= lineRight;
 }
 
-// The widest of some texts (a measured column).
 inline float MaxTextWidth(std::initializer_list<const char*> texts) {
     float w = 0.0f;
     for (const char* t : texts)
@@ -298,15 +285,12 @@ inline float MaxTextWidth(std::initializer_list<const char*> texts) {
     return w;
 }
 
-// The width a combo needs to show the widest of its entries whole: the text, the frame's padding
-// and the arrow button.
 inline float ComboWidthFor(const char* const* items, int count) {
     float w = 0.0f;
     for (int i = 0; i < count; ++i)
         if (items[i]) w = (std::max)(w, ImGui::CalcTextSize(items[i]).x);
     return w + ImGui::GetStyle().FramePadding.x * 2.0f + ImGui::GetFrameHeight();
 }
-inline float ComboWidthFor(std::initializer_list<const char*> items) { return ComboWidthFor(items.begin(), static_cast<int>(items.size())); }
 
 // The label of a combo `comboW` wide (ComboWidthFor) on a LabelColumn row, and the next item's width:
 // beside the label while the row holds the whole combo, else the label gets its own line and the
@@ -324,7 +308,6 @@ inline void ComboRow(const PluginUi::LabelColumn& col, const char* label, float 
     }
 }
 
-// A small icon button without a frame's bulk: for the actions of a table row.
 inline bool IconButton(const char* icon, const char* id, const char* tip) {
     char label[64];
     std::snprintf(label, sizeof(label), "%s###%s", icon ? icon : "", id ? id : "");
@@ -352,45 +335,18 @@ inline void NoBuildCard(const char* icon, const char* title) {
     PluginUi::Hint(I18n::Tr("common_no_build"));
 }
 
-// A tree / set title without Path of Building's loadout tag: "Level 98 {3}" is "Level 98" to the
-// reader (the tag only links a tree to its sets). The rule of Stage::title (Loadouts.h): the FIRST
-// brace group made of letters, digits and commas goes, the rest is trimmed.
-inline std::string CleanTitle(std::string_view title) {
-    const auto tagChar = [](char c) { return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == ','; };
-    std::string out(title);
-    for (size_t open = out.find('{'); open != std::string::npos; open = out.find('{', open + 1)) {
-        size_t k = open + 1;
-        while (k < out.size() && tagChar(out[k])) ++k;
-        if (k == open + 1 || k >= out.size() || out[k] != '}') continue;
-        out.erase(open, k - open + 1);
-        break;
-    }
-    const auto blank = [](char c) { return c == ' ' || c == '\t' || c == '\r' || c == '\n'; };
-    while (!out.empty() && blank(out.back())) out.pop_back();
-    size_t lead = 0;
-    while (lead < out.size() && blank(out[lead])) ++lead;
-    out.erase(0, lead);
-    return out;
-}
+// The overlays' rule: a title without Path of Building's loadout tag.
+inline std::string CleanTitle(std::string_view title) { return theme::TitleLabel(title); }
 
-// The title to show for a tree / set: its own (without the loadout tag), or "<fallback> <n>" when
-// the author gave none.
+// The title to show for a tree / set: its own, or "<fallback> <n>" when the author gave none.
 inline std::string TitleOr(const std::string& title, const char* fallbackKey, int index) {
     std::string clean = CleanTitle(title);
     if (!clean.empty()) return clean;
     return I18n::TrF(fallbackKey, {{"n", std::to_string(index + 1)}});
 }
 
-// A gem's name as shown: Path of Building names a few gems with a placeholder the game fills in
-// ("Spectre: {0}" is "Spectre: Bloodthief Wasp" in the game). The placeholder goes, with the
-// separator in front of it: "Spectre".
-inline std::string GemName(const std::string& name) {
-    const size_t at = name.find("{0}");
-    if (at == std::string::npos) return name;
-    std::string out = name.substr(0, at) + name.substr(at + 3);
-    while (!out.empty() && (out.back() == ' ' || out.back() == ':' || out.back() == '-')) out.pop_back();
-    return out.empty() ? name : out;
-}
+// The overlays' rule: a gem's name without Path of Building's placeholder.
+inline std::string GemName(std::string_view name) { return theme::GemLabel(name); }
 
 // "<n>." and a wrapped sentence with a hanging indent: one step of a short how-to. `numberW` = the
 // width kept for the number (StepNumberWidth), so the sentences of every step start in one column.

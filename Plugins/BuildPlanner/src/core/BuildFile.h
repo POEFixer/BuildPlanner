@@ -1,5 +1,4 @@
 #pragma once
-// BuildPlanner - the game's own Build Planner .build file
 // BuildFile.h - writes a stage of a build as a file of the game's own Build Planner:
 // PoE2 reads *.build JSON files from Documents\My Games\Path of Exile 2\BuildPlanner and shows them
 // natively. Schema: GGG's developer documentation (pathofexile.com/developer/docs/game, "Build
@@ -13,16 +12,19 @@
 //   name        "<build name> - <stage title>" (the stage title left out when empty)
 //   author      kBuildFileAuthor (the marker)
 //   ascendancy  BuildSpec::ascendancyId (left out when "")
-//   passives    one entry per allocated node the tree data knows and that is Allocatable:
-//               { "id": Node::stringId, "weapon_set": 1 | 2 (left out for ordinary points),
+//   passives    one entry per allocated node (PickedOptionNodes included) the tree data knows and that
+//               is Allocatable:
+//               { "id": Node::stringId, "weapon_set": 1 | 2 | 3 (left out for ordinary points),
 //                 "additional_text": the author's note (left out when none) }; on an attribute node
 //                 the build picks an attribute for, additional_text also names it ("<red>{+5 to
-//                 Strength}", green Dexterity, blue Intelligence; after the note, on its own line); on a
+//                 Strength}", green Dexterity, blue Intelligence; after the note, on its own line),
+//                 because the game's planner shows nothing else that tells the choice; on a
 //                 variant-choice passive the build names a pick for, the option's name (plain text,
 //                 likewise after the note)
 //   skills      one entry per shown group (SkillMatch's rule for a group's main skill and supports,
-//               granted groups left out): { "id": gemId, "additional_text": "Level N, Q% Quality",
-//               "support_skills": [ gemId, ... ] }; gems without a gemId are left out
+//               granted groups left out): { "id": gemId, "additional_text": "Level N, Q% Quality" (left
+//               out when the level is unknown), "support_skills": [ gemId, ... ] }; gems without a gemId
+//               are left out
 //   inventory_slots  one entry per GearSlot with a build item: { "inventory_id": GearSlotInfo::
 //               inventoryId, "slot_x": cellX (left out when 0), "unique_name" for a unique,
 //               "additional_text": a rarity-coloured header and the mod lines, braces removed }
@@ -33,6 +35,7 @@
 #include <string>
 #include <string_view>
 
+#include "GemData.h"
 #include "Loadouts.h"   // ActiveSets
 #include "TreeData.h"
 #include "Types.h"
@@ -44,10 +47,12 @@ inline constexpr std::string_view kBuildFileExt = ".build";
 inline constexpr std::string_view kBuildFileAuthor = "POEFixer Build Planner";
 
 // The JSON text of the .build file for `sets` of `build` (2-space indent, UTF-8). `tree` gives the
-// passives' string ids (null or empty: "passives" is left out). `stageTitle` may be "".
-// "" only when the build has nothing to write (sets.spec out of range and no skills or items).
+// passives' string ids (null or empty: "passives" is left out). `stageTitle` may be "". `gems` tells which gem
+// of a group is the skill gem (GemInfo::meta); without it Path of Building's main skill counts as that.
+// "" when the build has nothing to write (sets.spec out of range and no skills or items) or on an
+// internal failure.
 std::string BuildFileJson(const StoredBuild& build, const ActiveSets& sets, const PassiveTree* tree,
-                          std::string_view stageTitle);
+                          std::string_view stageTitle, const GemData* gems = nullptr);
 
 // "POEFixer - <name>.build": the build name with characters Windows forbids in file names replaced
 // by '_', control characters dropped, trailing dots / spaces trimmed, cut to 120 characters; "Build"

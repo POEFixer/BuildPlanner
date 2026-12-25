@@ -1,6 +1,4 @@
-// BuildPlanner - settings.json
-// Settings.cpp - see Settings.h: the JSON conversion of the settings, value by value. The file is
-// untrusted: every reader checks the type and the range before it takes a value, and a value it
+// Settings.cpp - see Settings.h. Every reader checks the type and the range before it takes a value; one it
 // refuses leaves the default in place and is named in the warnings.
 #include "Settings.h"
 
@@ -18,6 +16,7 @@ using json = nlohmann::json;
 constexpr size_t kMaxSettingsFileBytes = 1u << 20;
 constexpr size_t kMaxIdBytes = 64;            // a BuildStore id is 9 characters
 constexpr size_t kMaxVersionBytes = 16;       // Settings::treeDownloadedVersion
+constexpr size_t kMaxCommitBytes = 64;        // Settings::treeDownloadedOver
 constexpr size_t kMaxFileNameBytes = 400;     // "POEFixer - <120 characters>.build" in UTF-8
 
 struct ModeName {
@@ -136,8 +135,14 @@ bool IsVersionText(const std::string& s) {
     return true;
 }
 
-// A bare file name: no folder part, no drive, no control character. (BuildFile.h checks the prefix
-// and the extension again before anything is written or removed.)
+bool IsCommitText(const std::string& s) {
+    for (const char c : s)
+        if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'))) return false;
+    return true;
+}
+
+// No folder part, no drive, no control character. BuildFile.cpp checks the prefix and the extension again
+// before anything is written or removed.
 bool IsBareFileName(const std::string& s) {
     for (const char c : s) {
         const unsigned char u = static_cast<unsigned char>(c);
@@ -147,8 +152,8 @@ bool IsBareFileName(const std::string& s) {
     return s != "." && s != "..";
 }
 
-// A float as the file shows it: four decimals are more than any slider gives, and 0.92 is written
-// as 0.92 instead of the float's 0.9200000166893005.
+// Four decimals are more than any slider gives: 0.92 is written as 0.92, not as the float's
+// 0.9200000166893005.
 double Tidy(float v) { return std::round(static_cast<double>(v) * 10000.0) / 10000.0; }
 
 json ToJson(const Settings& s) {
@@ -193,6 +198,7 @@ json ToJson(const Settings& s) {
 
     j["treeSource"] = s.treeSource;
     j["treeDownloadedVersion"] = s.treeDownloadedVersion;
+    j["treeDownloadedOver"] = s.treeDownloadedOver;
 
     j["buildFileKeepUpdated"] = s.buildFileKeepUpdated;
     j["buildFileName"] = s.buildFileName;
@@ -251,16 +257,34 @@ Settings FromJson(const json& j, std::vector<std::string>* w) {
         }
         if (!known) Warn(w, "skillsWindowMode");
     }
-    // A Windows virtual-key code; 0 = no hotkey.
     ReadInt(j, "skillsWindowHotkey", s.skillsWindowHotkey, 0, 255, w);
 
     ReadString(j, "treeSource", s.treeSource, 16, w,
                [](const std::string& v) { return v == "bundled" || v == "downloaded"; });
     ReadString(j, "treeDownloadedVersion", s.treeDownloadedVersion, kMaxVersionBytes, w, IsVersionText);
+    ReadString(j, "treeDownloadedOver", s.treeDownloadedOver, kMaxCommitBytes, w, IsCommitText);
 
     ReadBool(j, "buildFileKeepUpdated", s.buildFileKeepUpdated, w);
     ReadString(j, "buildFileName", s.buildFileName, kMaxFileNameBytes, w, IsBareFileName);
     return s;
+}
+
+// The settings of a JSON text; false (`out` = the defaults, `why` = the cause, English) when it holds none.
+bool ParseSettings(std::string_view text, std::vector<std::string>* warnings, Settings& out, std::string& why) {
+    out = Settings{};
+    try {
+        const json j = json::parse(text.begin(), text.end(), nullptr, false);
+        if (j.is_object()) {
+            out = FromJson(j, warnings);
+            return true;
+        }
+        why = "is not a JSON object";
+    } catch (...) {
+        // Every reader checks the type first, so only running out of memory gets here.
+        out = Settings{};
+        why = "could not be read";
+    }
+    return false;
 }
 
 } // namespace
@@ -273,6 +297,7 @@ void ResetDisplaySettings(Settings& s) {
     d.skillsWindowHotkey = s.skillsWindowHotkey;
     d.treeSource = std::move(s.treeSource);
     d.treeDownloadedVersion = std::move(s.treeDownloadedVersion);
+    d.treeDownloadedOver = std::move(s.treeDownloadedOver);
     d.buildFileKeepUpdated = s.buildFileKeepUpdated;
     d.buildFileName = std::move(s.buildFileName);
     s = std::move(d);
@@ -304,8 +329,8 @@ bool ColorFromHex(std::string_view text, uint32_t& out) {
 
 std::string SettingsToJsonText(const Settings& s) {
     try {
-        // Invalid UTF-8 cannot come from FromJson, but a caller may have put anything into a string:
-        // replace it instead of throwing.
+        // FromJson never lets invalid UTF-8 in, but a caller may have put anything into a string: replace it
+        // instead of throwing.
         return ToJson(s).dump(2, ' ', false, json::error_handler_t::replace) + "\n";
     } catch (...) {
         return "{}\n";
@@ -313,44 +338,61 @@ std::string SettingsToJsonText(const Settings& s) {
 }
 
 Settings SettingsFromJsonText(std::string_view json_, std::vector<std::string>* warnings) {
-    try {
-        const json j = json::parse(json_.begin(), json_.end(), nullptr, false);
-        if (!j.is_object()) {
-            WarnText(warnings, "settings.json is not a JSON object: the defaults are used");
-            return Settings{};
-        }
-        return FromJson(j, warnings);
-    } catch (...) {
-        // Every reader checks the type first, so only running out of memory gets here.
-        WarnText(warnings, "settings.json could not be read: the defaults are used");
-        return Settings{};
-    }
+    Settings s;
+    std::string why;
+    if (!ParseSettings(json_, warnings, s, why)) WarnText(warnings, "settings.json " + why + ": the defaults are used");
+    return s;
 }
 
-Settings LoadSettings(const std::filesystem::path& file, std::vector<std::string>* warnings) {
+Settings LoadSettings(const std::filesystem::path& file, std::vector<std::string>* warnings, bool* unusable) {
+    if (unusable) *unusable = false;
+    Settings s;
     try {
-        const FileRead r = ReadFileCapped(file, kMaxSettingsFileBytes);
-        if (r.status == FileStatus::Missing) return Settings{};
-        if (!r.Ok()) {
-            WarnText(warnings, r.status == FileStatus::TooLarge
-                                   ? std::string("settings.json is larger than 1 MiB: the defaults are used")
-                                   : "settings.json could not be read (" + r.error + "): the defaults are used");
-            return Settings{};
+        const FileRead r = ReadFilePatient(file, kMaxSettingsFileBytes);
+        if (r.status == FileStatus::Missing) return s;
+        std::string why;
+        if (r.Ok()) {
+            if (ParseSettings(r.bytes, warnings, s, why)) return s;
+        } else {
+            why = r.status == FileStatus::TooLarge ? std::string("is larger than 1 MiB") : "could not be read (" + r.error + ")";
         }
-        return SettingsFromJsonText(r.bytes, warnings);
+        if (unusable) *unusable = true;
+        WarnText(warnings, "settings.json " + why +
+                               ": the defaults are used. The file is kept: it is moved to settings.json.corrupt in the same folder "
+                               "before the plugin saves its settings again");
     } catch (...) {
-        return Settings{};
+        if (unusable) *unusable = true;   // out of memory: what the file holds is not known
+        s = Settings{};
     }
+    return s;
 }
 
-bool SaveSettings(const std::filesystem::path& file, const Settings& s, std::string* error) {
+bool SaveSettings(const std::filesystem::path& file, const Settings& s, std::string* error, bool* unusable) {
     if (error) error->clear();
+    if (unusable && *unusable) {
+        try {
+            std::filesystem::path aside = file;
+            aside += L".corrupt";
+            unsigned long code = 0;
+            switch (MoveFileAside(file, aside, &code)) {
+            case AsideResult::Failed:
+                if (error)
+                    *error = PathUtf8(file) + " could not be read when the plugin started and could not be moved to " +
+                             PathUtf8(aside.filename()) + " (Windows error " + std::to_string(code) +
+                             "), so it was not overwritten. Close any program that has it open, or move the file out of that folder yourself";
+                return false;
+            case AsideResult::Done: *unusable = false; break;
+            case AsideResult::Folder: break;   // WriteFileAtomic refuses it on its own
+            }
+        } catch (...) {
+            if (error) *error = "the settings.json the plugin could not read could not be moved aside";
+            return false;
+        }
+    }
     return WriteFileAtomic(file, SettingsToJsonText(s), error);
 }
 
-// ---------------------------------------------------------------------------------------------
-// SkillsWindowState, WriteBehind
-// ---------------------------------------------------------------------------------------------
+// ---- SkillsWindowState, HotkeyEdge, WriteBehind ----
 
 bool SkillsWindowState::Update(SkillsWindowMode mode, bool skillsPanelOpen, bool hasBuild, bool toggle) {
     const bool natural = mode == SkillsWindowMode::Always || (mode == SkillsWindowMode::WithSkillsPanel && skillsPanelOpen);
@@ -374,20 +416,36 @@ void SkillsWindowState::Close() {
     if (m_shown) Toggle();
 }
 
+bool HotkeyEdge::Pressed(bool down, bool blocked) {
+    const bool pressed = down && !m_held && !blocked;
+    m_held = down || blocked;
+    return pressed;
+}
+
 void WriteBehind::Changed(int64_t nowMs) {
     m_dirty = true;
+    m_changedSince = m_writing;
     m_dueMs = nowMs + kSaveDebounceMs;
 }
 
-bool WriteBehind::Due(int64_t nowMs, bool force) const { return m_dirty && (force || nowMs >= m_dueMs); }
+bool WriteBehind::Due(int64_t nowMs, bool force) const { return m_dirty && !m_writing && (force || nowMs >= m_dueMs); }
+
+void WriteBehind::Started() {
+    m_writing = true;
+    m_changedSince = false;
+}
+
+void WriteBehind::TakenBack() { m_writing = m_changedSince = false; }
 
 void WriteBehind::Saved() {
-    m_dirty = false;
+    m_dirty = m_changedSince;
+    m_writing = m_changedSince = false;
     m_error.clear();
 }
 
 void WriteBehind::Failed(int64_t nowMs, std::string why) {
-    m_dueMs = nowMs + kSaveRetryMs;   // stays dirty
+    if (!m_changedSince) m_dueMs = nowMs + kSaveRetryMs;   // stays dirty; a newer change keeps its own time
+    m_writing = m_changedSince = false;
     m_error = why.empty() ? std::string("the file could not be written") : std::move(why);
 }
 

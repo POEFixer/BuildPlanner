@@ -1,8 +1,7 @@
-// BuildPlanner - IGame over the plugin SDK
+// HostGame.cpp - see HostGame.h. Every SDK call answers empty on failure (an older host, the game closing,
+// an area loading), which is exactly the "nothing" value IGame documents; nothing here throws except
+// through allocation.
 // BP_TESTS_EXCLUDE: includes the plugin SDK; not built into tests/.
-// HostGame.cpp - IGame over the plugin SDK (see HostGame.h): plain forwarders. Every SDK call
-// answers empty on failure (an older host, the game closing, an area loading), which is exactly the
-// "nothing" value IGame documents; nothing here throws except through allocation.
 #include "HostGame.h"
 
 #include <chrono>
@@ -28,27 +27,7 @@ Rarity RarityOf(int v) {
     }
 }
 
-InvInfo InfoOfInventory(const PluginSDK::Inventory& inv) {
-    InvInfo i;
-    i.valid = inv.Address != 0;
-    i.hostId = inv.InventoryId;
-    i.address = static_cast<uint64_t>(inv.Address);
-    i.boxesX = inv.TotalBoxesX;
-    i.boxesY = inv.TotalBoxesY;
-    // The grid is the host's guess from the bound UI element; every targeted scan of another
-    // inventory zeroes it and it is wrong for the Flask1 inventory (docs/OFFSETS.md section 4.5):
-    // readers use the slot elements instead.
-    i.gridValid = inv.Grid.Valid && std::isfinite(inv.Grid.GridScreenX) && std::isfinite(inv.Grid.GridScreenY) &&
-                  std::isfinite(inv.Grid.CellSize) && inv.Grid.CellSize > 1.0f;
-    if (i.gridValid) {
-        i.gridX = inv.Grid.GridScreenX;
-        i.gridY = inv.Grid.GridScreenY;
-        i.cell = inv.Grid.CellSize;
-    }
-    return i;
-}
-
-// A rectangle the overlays may draw at: finite and not negative in size.
+// A rectangle the overlays may draw at.
 bool FiniteRect(const Rect& r) {
     return std::isfinite(r.x) && std::isfinite(r.y) && std::isfinite(r.w) && std::isfinite(r.h) && r.w >= 0.0f && r.h >= 0.0f;
 }
@@ -69,15 +48,14 @@ GameStatus HostGame::Status() {
         s.clientH = size.Height;
     }
     s.areaSerial = m_ctx->Game.GetAreaChangeCounter();   // the raw snapshot: scalars only
-    if (!s.inGame) {
-        m_treeFlag.store(false, std::memory_order_relaxed);
-        m_treeFlagAtMs.store(0, std::memory_order_relaxed);
-        return s;
-    }
-    // The host's tree flag is only in the full snapshot, and the SDK's GetSnapshot walks every entity
-    // of the area whatever the filter says: at 60 ticks a second that would be the plugin's largest
-    // cost in a crowded map. The flag is a hint for the tree reader (it reads the panel's own visible
-    // bit), so a tenth of a second of age is fine.
+    if (!s.inGame) m_treeFlagAtMs.store(0, std::memory_order_relaxed);   // the next area asks afresh
+    return s;
+}
+
+bool HostGame::TreeVisible() {
+    if (!m_ok || !m_ctx->Game.IsInGame()) return false;
+    // Rationed: at the watcher's 60 ticks a second the snapshot would be the plugin's largest cost in a
+    // crowded map (HostGame.h). The flag is only a hint for the tree reader, so its age does no harm.
     const int64_t now =
         std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
     const int64_t at = m_treeFlagAtMs.load(std::memory_order_relaxed);
@@ -86,8 +64,7 @@ GameStatus HostGame::Status() {
         m_treeFlag.store(snap.IsSkillTreeVisible, std::memory_order_relaxed);
         m_treeFlagAtMs.store(now, std::memory_order_relaxed);
     }
-    s.treeVisible = m_treeFlag.load(std::memory_order_relaxed);
-    return s;
+    return m_treeFlag.load(std::memory_order_relaxed);
 }
 
 PlayerInfo HostGame::Player() {
@@ -99,7 +76,6 @@ PlayerInfo HostGame::Player() {
     if (!info.Valid || info.Level < 1 || info.Level > 100) return p;
     p.valid = true;
     p.level = info.Level;
-    p.name = info.Name;
     p.path = Narrow(player.Path);
     return p;
 }
@@ -195,39 +171,14 @@ uint64_t HostGame::InventoryPanelRoot() { return m_ok ? static_cast<uint64_t>(m_
 
 InvInfo HostGame::InvGet(int hostId) {
     if (!m_ok || hostId <= 0) return {};
-    const InvInfo info = InfoOfInventory(m_ctx->Inventory.Get(hostId));
+    const PluginSDK::Inventory inv = m_ctx->Inventory.Get(hostId);
     // An id the host does not publish answers a zeroed struct (id 0, address 0).
-    return info.hostId == hostId ? info : InvInfo{};
-}
-
-void HostGame::InvScan(int hostId) {
-    if (m_ok && hostId > 0) m_ctx->Inventory.Scan(hostId);
-}
-
-InvSnapshot HostGame::InvRead(int hostId) {
-    InvSnapshot s;
-    if (!m_ok || hostId <= 0) return s;
-    const PluginSDK::InventorySnapshot snap = m_ctx->Inventory.ReadSnapshot(hostId);
-    s.supported = snap.Supported;
-    s.ready = snap.Ready;
-    s.scanStamp = snap.ScanStamp;
-    s.areaSerial = snap.AreaChangeCounter;
-    if (!snap.Ready) return s;
-    s.info = InfoOfInventory(snap.Value);
-    s.items.reserve(snap.Value.Items.size());
-    for (const PluginSDK::InventoryItem& it : snap.Value.Items) {
-        InvItem i;
-        i.entity = static_cast<uint64_t>(it.Address);
-        i.slotX = it.SlotX;
-        i.slotY = it.SlotY;
-        i.w = it.Width;
-        i.h = it.Height;
-        i.path = it.Path;
-        i.baseName = it.BaseTypeName;
-        i.uniqueName = it.UniqueName;
-        s.items.push_back(std::move(i));
-    }
-    return s;
+    if (inv.InventoryId != hostId) return {};
+    InvInfo info;
+    info.valid = inv.Address != 0;
+    info.hostId = inv.InventoryId;
+    info.address = static_cast<uint64_t>(inv.Address);
+    return info;
 }
 
 ItemInfo HostGame::ItemRead(uint64_t entity) {

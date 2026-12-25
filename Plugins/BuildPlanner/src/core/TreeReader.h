@@ -1,29 +1,27 @@
 #pragma once
-// BuildPlanner - the passive tree panel (reader)
-// TreeReader.h - finds the game's passive tree panel and builds the table of its node elements
-// (which element is which passive, and where it sits inside the canvas); plus the per-frame pose
-// that turns the table into screen positions. The offsets it reads, and how to find them again after
-// a patch: docs/OFFSETS.md section 4.1. No SDK: everything goes through IGame.
+// Finds the game's passive tree panel and builds the table of its node elements (which element is which
+// passive, and where it sits inside the canvas); plus the per-frame pose that turns the table into screen
+// positions. The offsets it reads, and how to find them again after a patch: docs/OFFSETS.md section 4.1.
 //
 // Two halves, two threads:
 //   WATCHER thread   TreeReader::Tick: discovery and the node table (thousands of small reads, once
 //                    per UI session), cheap revalidation afterwards. Publishes an immutable TreeTable.
-//   RENDER thread    ReadTreePose: per frame, 2 element reads and 1 rect batch (the canvas and the
-//                    occluders). Nothing else about the tree is read on the render thread.
+//   RENDER thread    ReadTreePose, once per frame: 2 element reads and 1 rect batch (the canvas and the
+//                    occluders), then the game's tooltip.
 //
-// Discovery, without a private offset first: among UiChildren(GameUiRoot()) the element of
-// unscaled size 2560 x 1600 that has a child with >= 1000 children (the canvas) whose descendants
-// resolve as nodes. Offsets::treePanelSlot / canvasChildIndex are shortcuts that must pass the same
-// test. A node is an element whose [+nodeSkillInfo] -> [+skillInfoRow] -> u16 at +rowGraphId chain
-// gives an id the tree data knows (PassiveTree::IndexOf: a base id or the variant id of a
-// kNodeSwitchable node, TreeData.h); vtables are never compared.
-// The table is accepted when >= 95 % of the candidate elements under the groups resolve AND >= 90 %
-// of the tree data's allocatable nodes (PassiveTree::AllocatableCount for the ascendancy present)
-// have an element; otherwise the problem is DataMismatch ("tree data does not match the game"). An
-// element of a quest-reward passive of the game list (PassiveTree::game, GamePassives.h; 1.0: node kind
-// 9, 19 of them) resolves too, but the tree data has no node for it: it is never in the table.
+// Discovery is structural: among UiChildren(GameUiRoot()) the element of unscaled size 2560 x 1600 that
+// has a child with >= 1000 children (the canvas) whose descendants resolve as nodes.
+// Offsets::treePanelSlot / canvasChildIndex are shortcuts, tried first, that must pass the same test. A
+// node is an element whose [+nodeSkillInfo] -> [+skillInfoRow] -> u16 at +rowGraphId chain gives an id
+// the tree data knows (PassiveTree::IndexOf: a base id or the variant id of a kNodeSwitchable node,
+// TreeData.h); vtables are never compared.
+// The table is accepted when >= 95 % of the candidate elements under the groups resolve AND >= 90 % of the
+// tree data's allocatable nodes (PassiveTree::AllocatableCount for the ascendancy present) have an element;
+// otherwise the problem is DataMismatch. An element of a quest-reward passive of the game list
+// (PassiveTree::game, GamePassives.h; 19 of them in 1.0) resolves too, but is in the table only when the
+// tree data has a node for it.
 //
-// Projection (exact to the pixel against the host formula on every node of the 0.5.5 captures):
+// Projection (exact to the pixel against the host formula on every node of the captures):
 //   local(node) = sum over the chain canvas -> ... -> node of child.rel + (parent.mod if child.modPos
 //                 and the parent is not the canvas);   size(node) = node's unscaled size
 //   per frame:  S = canvasRect.w / canvas.w
@@ -60,15 +58,15 @@ struct TreeNodeUi {
     uint64_t element = 0;         // the UI element (the watcher re-reads its state byte through it)
     float localX = 0, localY = 0; // top-left inside the canvas, unscaled canvas units (local(node) above)
     float w = 0, h = 0;           // unscaled size
-    bool visible = false;         // the element's own visible bit: hidden elements (other ascendancies,
-                                  // stacked duplicates, locked kNodeConstrained nodes) are never drawn.
-                                  // As of the table's build or its last visibility refresh (TreeReader::Tick)
+    bool visible = false;         // the element's own visible bit, as of the table's build or its last
+                                  // visibility refresh (TreeReader::Tick). Hidden elements (other
+                                  // ascendancies, stacked duplicates, passives the character cannot see
+                                  // yet) are never drawn
 };
 
-// ---- the HUD over the tree ------------------------------------------------------------
 // The HUD (control name "HUD", a child of the panel root drawn AFTER the tree panel) covers the bottom
 // of the tree without being part of the tree panel. Its parts, found by control name on the watcher
-// (UiFind, depth 1 each; the captures of 2026-11-16 at 800x600 and 1447x809):
+// (UiFind, depth 1 each):
 struct TreeHud {
     uint64_t container = 0;            // "HUD"; 0 = not found (no HUD rectangles)
     uint64_t frameL = 0, frameR = 0;   // "HUDLeft", "HUDRight": the two side frames (the art); a side
@@ -82,7 +80,7 @@ struct TreeHud {
 
 inline constexpr size_t kHudParts = 6;          // frameL, frameR, orbL, orbR, xpBar, barTop (this order)
 inline constexpr size_t kMaxHudOccluders = 5;
-// Fallbacks when an optional part is missing, measured on the side frames at both client sizes: the
+// Fallbacks when an optional part is missing, measured on the side frames at 800x600 and 1447x809: the
 // orb's inner edge at this share of the frame's width (from its outer edge), the bars' top at this
 // share of its height.
 inline constexpr float kHudOrbShare = 0.4366f, kHudBarTopShare = 0.3256f;
@@ -103,14 +101,15 @@ int HudOccluderRects(const Rect (&parts)[kHudParts], Rect (&out)[kMaxHudOccluder
 inline constexpr size_t kMaxPanelOccluders = 4;   // TreeTable::occluders
 inline constexpr size_t kMaxTreeOccluders = kMaxPanelOccluders + kMaxHudOccluders + 3;   // TreePose::occluders (12)
 
-// The node table. Immutable once published (shared_ptr<const TreeTable>); a new table replaces it
-// when the UI was rebuilt (a new session, another character, another ascendancy shown).
+// The node table. Immutable once published (shared_ptr<const TreeTable>): a new walk replaces it when the
+// UI was rebuilt (a new session, another character, another ascendancy shown), a copy with new values when
+// TreeReader::Tick refreshed what can change under it.
 struct TreeTable {
     TreeProblem problem = TreeProblem::NotInGame;
     bool found = false;                        // true = the fields below are valid (problem == None)
     std::shared_ptr<const PassiveTree> tree;   // the tree data the nodes were resolved against
     uint64_t uiRoot = 0, panel = 0, canvas = 0;
-    float canvasW = 0, canvasH = 0;            // the canvas' unscaled size (constant, 37116 x 37139 on 0.5.5)
+    float canvasW = 0;                         // the canvas' unscaled width (constant, 37116)
     int canvasChildren = 0;                    // revalidation: the canvas must keep this child count
     std::vector<TreeNodeUi> nodes;             // sorted by id, unique
     std::vector<uint32_t> uiOfNode;            // per tree node index: index into `nodes`, kNoIndex = no element
@@ -125,12 +124,12 @@ struct TreeTable {
                                                // passive of the game list included)
     float coverage = 0.0f;                     // nodes.size() / AllocatableCount (0..1)
     bool viaShortcut = false;                  // found through Offsets::treePanelSlot (else structurally)
-    uint64_t serial = 0;                       // a new value for every table built
-    // Diagnostics: the game's own effective scale of the canvas
+    uint64_t serial = 0;                       // a new value for every table published, refreshed copies
+                                               // included (CharReader's cross-check runs again on a new one)
+    // Diagnostics ("Copy diagnostics"): the game's own effective scale of the canvas
     // (Offsets::elemEffectiveScale) divided by the host's S (canvas rect width / canvas width), both
     // read when the table was built. 1 = the host's rectangles agree with the game; 0 = not measured.
     float scaleCheck = 0.0f;
-    // ---- the HUD and the game's tooltip ----
     TreeHud hud;                               // the HUD's parts (found with the table, again every 1 s
                                                // while the tree is open and they are not)
     bool hudVisible = false;                   // the HUD element's own visible bit (refreshed every tick
@@ -164,16 +163,19 @@ public:
     // Forget everything (another game process, detach).
     void Reset();
 
-    // One watcher tick. Not in game -> a table with NotInGame (the cache is kept for the same area
-    // serial and dropped on a new one). With a valid cached table: cheap revalidation only (the
-    // canvas element, its child count and a few nodes' id chains; a failed check rebuilds). Without
-    // one: discovery when the retry timer allows it. A DataMismatch is not walked again while its UI
-    // stands unchanged (see m_mismatch below; at most once a minute).
-    // Visibility refresh: a node's visible bit can change after the table was built (the 200
-    // kNodeConstrained nodes of 0_5 are hidden until their unlock node is allocated). When the panel
-    // becomes visible, and once a second while it stays open, the visible bit of every table node
-    // whose tree node is kNodeConstrained is read again (one UiRead each); when one differs, a COPY
-    // of the table with the new bits and a new serial is published (tables stay immutable).
+    // One watcher tick. Not in game -> a table with NotInGame (the cache is kept for the same area serial
+    // and dropped on a new one; a new serial while in the game only revalidates it). With a cached table:
+    // cheap revalidation only (the canvas element, its child count, a few nodes' id chains and, while the
+    // tree is open, the child counts of a few of the walked groups; a failed check rebuilds). Without one:
+    // discovery when the retry timer allows it. A DataMismatch is not walked again while its UI stands
+    // unchanged (m_mismatch below; at most once a minute).
+    // Visibility refresh: the game hides kNodeConstrained nodes until their unlock node is allocated, and
+    // passives without any link until an item grants them (22 in 0_5, 23 in 1_0); kNodeVariantRequired nodes
+    // (the warband passives of 1_0) and the options of a multiple choice are taken to follow the player's
+    // choice the same way. When the panel becomes visible, and once a second while it stays open, the
+    // visible bit of each of them in the table is read again (one UiRead each); when one differs, a COPY of
+    // the table with the new bits and a new serial is published. Every other passive is linked into the
+    // tree shown and never hides.
     TreeWatch Tick(const WatchTick& t);
 
 private:
@@ -187,20 +189,29 @@ private:
     int64_t m_lastValidateMs = 0;
     int64_t m_lastVisibleMs = 0;
     bool m_wasOpen = false;
-    // ---- implementation state ----
     std::shared_ptr<const TreeTable> m_problem;   // the problem table last published (reused while unchanged)
     std::vector<uint64_t> m_occluderCandidates;   // panel children that may cover the tree, largest first
+    std::vector<uint32_t> m_mayHide;              // indices into m_table->nodes the visibility refresh reads (a
+                                                  // refreshed copy keeps the order, so they stay right)
     size_t m_probe = 0;                           // rotates the nodes revalidation re-resolves
+    // The child counts of the walk m_table came from (TreeReader.cpp's header has the rule); the counts
+    // are not read again before m_countsFromMs.
+    struct CountedElement {
+        uint64_t address = 0;
+        int childCount = 0;                       // -1 = the walk could not read the element
+    };
+    std::vector<CountedElement> m_counted;
+    size_t m_countedAt = 0;                       // the next one to read again
+    int64_t m_countsFromMs = 0;
     bool m_haveArea = false;                      // m_areaSerial holds a value
     bool m_forceValidate = true;                  // revalidate on the next Tick (Kick, area change)
     int64_t m_lastHudMs = 0;                      // the last HUD search
     int64_t m_lastSourceMs = 0;                   // the last tooltip source check
-    // ---- the DataMismatch verdict's cache ----
     // The DataMismatch table of the last full walk (its uiRoot / panel / canvas / canvasChildren are the
     // key) and when that walk ran. While the same tree data meets the same canvas the verdict cannot
     // change, so a due retry checks the key (GameUiRoot + 2 UiReads) instead of walking thousands of
-    // elements again; a full walk runs again when the key differs, after kMismatchRewalkMs, after
-    // SetTree / Reset, or when the table is dropped. Null = no mismatch remembered.
+    // elements again; a full walk runs again when the key differs, after kMismatchRewalkMs, when the panel
+    // opens, after SetTree / Reset, or when the table is dropped. Null = no mismatch remembered.
     std::shared_ptr<const TreeTable> m_mismatch;
     int64_t m_mismatchMs = 0;
     friend struct TreeReaderImpl;   // helpers live in TreeReader.cpp
@@ -213,9 +224,8 @@ struct TreePose {
     Rect canvasRect;               // the canvas' rectangle (host formula)
     float scale = 0.0f;            // S: client pixels per unscaled canvas unit
     float originX = 0, originY = 0;   // canvasRect.xy + S * canvas.mod: add S * (local + size / 2) for a centre
-    // [0, occluderCount): first the rects of TreeTable::occluders (ok == false when unreadable /
-    // hidden), then the HUD's rectangles (HudOccluderRects; at the BOTTOM of the client:
-    // never move a card below one of them).
+    // [0, occluderCount): first the rects of TreeTable::occluders (ok == false when unreadable), then the
+    // HUD's rectangles (HudOccluderRects; at the BOTTOM of the client: never move a card below one of them).
     Rect occluders[kMaxTreeOccluders];
     int occluderCount = 0;
     int hudOccluders = 0;             // how many of the occluders are the HUD's: [occluderCount - hudOccluders, occluderCount)
@@ -233,7 +243,7 @@ struct TreePose {
         return {originX + scale * (n.localX + n.w * 0.5f), originY + scale * (n.localY + n.h * 0.5f)};
     }
     float Radius(const TreeNodeUi& n) const { return scale * n.w * 0.5f; }
-    // Is this client point under one of the occluders (the points panel, the title)?
+    // Is this client point under one of the occluders (the tree panel's own or the HUD's)?
     bool Occluded(Vec2 p) const {
         for (int i = 0; i < occluderCount; ++i)
             if (occluders[i].Contains(p)) return true;

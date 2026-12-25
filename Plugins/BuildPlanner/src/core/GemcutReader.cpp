@@ -2,11 +2,8 @@
 // GemcutReader.cpp - see GemcutReader.h. Reads the game READ-ONLY through IGame; every count, pointer
 // and string that comes from the game is checked before it is used.
 //
-// tools/make_fixture.py (record_gemcut) mirrors these reads. The order of one tick: the GameUI, the
-// window (discovery, its element, the identity on the opening tick), then while it is open the member
-// block, the selection, the plan button, the tooltip source when due, the column's tabs when due, and the tile
-// index (build, rebuild or spot check); the state is composed and published when it differs from the
-// last one.
+// tools/make_fixture.py (record_gemcut) mirrors these reads: a read added here is missing in the captures
+// until it is added there. What one tick reads, and when: GemcutReader::Tick in the header.
 #include "GemcutReader.h"
 
 #include <algorithm>
@@ -58,8 +55,8 @@ std::string CapUtf8(const std::string& s, size_t max) {
 }
 
 // Pointer-sized fields at base + each offset: one read over their span when it is small (the reference
-// layout), else one read per field. Offsets are 64-bit here: an offset near the top of the 32-bit range
-// (set past ParseOffsets' cap) must not wrap the span.
+// layout), else one read per field. Offsets are 64-bit here: one near the top of the 32-bit range must not
+// wrap the span.
 bool ReadQwords(IGame& g, uint64_t base, std::initializer_list<uint64_t> offs, uint64_t* out) {
     uint64_t lo = UINT64_MAX, hi = 0;
     for (const uint64_t o : offs) {
@@ -78,9 +75,8 @@ bool ReadQwords(IGame& g, uint64_t base, std::initializer_list<uint64_t> offs, u
     return true;
 }
 
-// A NUL-terminated UTF-16 gem Id: printable ASCII, at most kMaxGemIdUnits units, read in chunks of at most
-// kStringChunk bytes that never cross a 4 KiB page (a read into the next page can fail where the string
-// itself is readable). false for anything else.
+// A NUL-terminated UTF-16 gem Id (the header's rules); false for anything else. The chunks never cross a
+// 4 KiB page: a read into the next page can fail where the string itself is readable.
 bool ReadGemId(IGame& g, uint64_t at, std::string& out) {
     out.clear();
     if (!PlausiblePtr(at) || (at & 1u) != 0) return false;
@@ -137,7 +133,10 @@ struct CachedGem {
 struct CachedItem {
     uint64_t details = 0;
     std::string path;
-    std::string name;   // at most kMaxNameBytes
+    std::string name;         // at most kMaxNameBytes
+    RetryTimer nameRetry;     // a gem without a name: when the host is asked for it again
+
+    bool Nameless() const { return name.empty() && IsGemPath(path); }
 };
 
 // The window's elements the identity check found.
@@ -155,13 +154,13 @@ struct Members {
 struct GemcutWork {
     bool haveArea = false;
     uint64_t root = 0;
-    // ---- the window ----
+    // The window.
     uint64_t window = 0;
     bool bySearch = false;
     Shape shape;
     bool open = false, wasOpen = false;
     std::vector<uint64_t> rejected;             // windows whose tiles are no support gems (this area, this GameUI)
-    // ---- the selection ----
+    // The selection.
     GemcutSelection selection = GemcutSelection::None;
     bool membersBad = false;                    // the member block did not read this tick
     bool selectionBad = false;
@@ -169,12 +168,12 @@ struct GemcutWork {
     std::string gemId, name;
     bool planShown = false;
     std::unordered_map<uint64_t, CachedItem> items;   // entity -> ItemRead answer (selection and tabs, per area)
-    // ---- the column's tabs ----
+    // The column's tabs.
     bool tabsKnown = false;
     std::vector<GemcutTab> tabs;
     uint64_t tabsGen = 0;                       // the tabsSerial `tabs` is published under (0 = not known)
     int64_t lastTabsMs = 0, nextTabsMs = 0;
-    // ---- the tile index ----
+    // The tile index.
     uint64_t indexWindow = 0;                   // the window the index was built for
     bool indexBuilt = false;                    // the last build accepted the rows (tiles may still be unusable)
     bool indexTried = false;
@@ -192,7 +191,6 @@ struct GemcutWork {
     bool tilesKnown = false;
     uint64_t tilesGen = 0;                      // the tilesSerial `tiles` is published under (0 = not known)
     std::unordered_map<uint64_t, CachedGem> gems;   // SkillGems row -> gem (kept until Reset)
-    // ---- the game's tooltip ----
     TooltipSource tooltipSource;
     bool sourceDue = true;
     int64_t lastSourceMs = 0;
@@ -203,8 +201,6 @@ struct GemcutReaderImpl {
         if (!r.m_work) r.m_work = std::make_shared<GemcutWork>();
         return *r.m_work;
     }
-
-    // ================================ the window ================================
 
     // The identity check of the header. `root` is the GameUI.
     static bool Validate(GemcutReader& r, uint64_t w, uint64_t root, Shape& out) {
@@ -273,8 +269,6 @@ struct GemcutReaderImpl {
         return true;
     }
 
-    // ================================ the selection ================================
-
     static void ClearSelection(GemcutWork& w) {
         w.selection = GemcutSelection::None;
         w.membersBad = false;
@@ -285,7 +279,7 @@ struct GemcutReaderImpl {
         w.planShown = false;
     }
 
-    static void ReadSelection(GemcutReader& r, const Members& m) {
+    static void ReadSelection(GemcutReader& r, const Members& m, int64_t now) {
         IGame& g = r.m_game;
         const Offsets& o = r.m_off;
         GemcutWork& w = Work(r);
@@ -303,7 +297,7 @@ struct GemcutReaderImpl {
         if (g.Ptr(m.tab + o.gemcutTabItem) != m.selected) return;
         const UiElem te = g.UiRead(m.tab);
         if (!te.valid || te.parent != m.tabs) return;
-        const CachedItem* item = ItemOf(r, m.selected);
+        const CachedItem* item = ItemOf(r, m.selected, now, /*nameWanted*/ true);
         if (!item || !IsGemPath(item->path)) return;
         w.selection = GemcutSelection::Skill;
         w.selectionBad = false;
@@ -314,29 +308,36 @@ struct GemcutReaderImpl {
 
     // What the host says an item entity is: the answer kept this area while its EntityDetails stays, else
     // ItemRead twice (kept when the two agree, gem or not, so a selection that is no gem is not asked
-    // again every tick). null: unreadable, or two answers that differ (asked again next time).
-    static const CachedItem* ItemOf(GemcutReader& r, uint64_t entity) {
+    // again every tick). null: unreadable, or two answers that differ (asked again next time). A gem caught
+    // without a name is kept like any other; with `nameWanted` the host is asked again when its nameRetry is
+    // due, and the kept answer stands until a new one is there.
+    static const CachedItem* ItemOf(GemcutReader& r, uint64_t entity, int64_t now, bool nameWanted) {
         IGame& g = r.m_game;
         GemcutWork& w = Work(r);
         if (!PlausibleObject(entity)) return nullptr;
         const uint64_t details = g.Ptr(entity + r.m_off.entityDetails);
         if (!PlausibleObject(details)) return nullptr;
-        if (const auto it = w.items.find(entity); it != w.items.end() && it->second.details == details) return &it->second;
+        const auto it = w.items.find(entity);
+        CachedItem* kept = it != w.items.end() && it->second.details == details ? &it->second : nullptr;
+        if (kept && !(nameWanted && kept->Nameless() && kept->nameRetry.Due(now))) return kept;
         const ItemInfo a = g.ItemRead(entity), b = g.ItemRead(entity);
-        if (!a.valid || !b.valid || a.path != b.path || a.baseName != b.baseName) return nullptr;
-        if (w.items.size() >= kMaxCachedItems) w.items.clear();
-        CachedItem& c = w.items[entity];
+        if (!a.valid || !b.valid || a.path != b.path || a.baseName != b.baseName) {
+            if (kept) kept->nameRetry.Failed(now);
+            return kept;
+        }
+        CachedItem c;
+        if (kept) c.nameRetry = kept->nameRetry;
+        else if (w.items.size() >= kMaxCachedItems) w.items.clear();
         c.details = details;
         c.path = a.path;
         c.name = CapUtf8(a.baseName, kMaxNameBytes);
-        return &c;
+        if (c.Nameless()) c.nameRetry.Failed(now);
+        return &(w.items[entity] = std::move(c));
     }
-
-    // ================================ the column's tabs ================================
 
     // The tabs of the left column and the skill gem of each; false (tabs unknown) when the container, a
     // tab or its gem does not read: never a partial list.
-    static bool ReadTabs(GemcutReader& r, const Members& m) {
+    static bool ReadTabs(GemcutReader& r, const Members& m, int64_t now) {
         IGame& g = r.m_game;
         GemcutWork& w = Work(r);
         const auto fail = [&] {
@@ -353,7 +354,7 @@ struct GemcutReaderImpl {
         for (const uint64_t tab : kids) {
             if (!PlausibleObject(tab)) return fail();
             const uint64_t entity = g.Ptr(tab + r.m_off.gemcutTabItem);
-            const CachedItem* item = ItemOf(r, entity);
+            const CachedItem* item = ItemOf(r, entity, now, /*nameWanted*/ false);
             if (!item || !IsGemPath(item->path)) return fail();
             tabs.push_back({entity, item->path});
         }
@@ -373,10 +374,8 @@ struct GemcutReaderImpl {
         GemcutWork& w = Work(r);
         if (!opened && now >= w.lastTabsMs && now < w.nextTabsMs) return;
         w.lastTabsMs = now;
-        w.nextTabsMs = now + (ReadTabs(r, m) ? kSpotMs : kTabsRetryMs);
+        w.nextTabsMs = now + (ReadTabs(r, m, now) ? kSpotMs : kTabsRetryMs);
     }
-
-    // ================================ the tile index ================================
 
     static void ResetIndex(GemcutWork& w) {
         w.indexWindow = 0;
@@ -397,8 +396,8 @@ struct GemcutReaderImpl {
         w.tilesGen = 0;
     }
 
-    // One tile: its SkillGems row, then the gem (from the area's cache when that row's BaseItemTypes row
-    // is the same) and its tier. false leaves it out of the index (and out of the cache).
+    // One tile: its SkillGems row, then the gem and its tier (from the cache when that row's BaseItemTypes row
+    // is the same). false leaves it out of the index (and out of the cache).
     static bool TileOf(GemcutReader& r, uint64_t tile, GemTile& out, uint64_t& gemRow) {
         IGame& g = r.m_game;
         const Offsets& o = r.m_off;
@@ -412,7 +411,7 @@ struct GemcutReaderImpl {
             out.gemId = hit->second.gemId;
             out.tier = hit->second.tier;
         } else {
-            // Kept (until Reset): only when a second read of the BaseItemTypes row and the tier agrees.
+            // Kept until Reset, so only when a second read of the BaseItemTypes row and the tier agrees.
             const uint64_t id = g.Ptr(baseItem + o.baseItemId);
             std::string gemId;
             uint32_t tier = 0, tierAgain = 0;
@@ -553,8 +552,6 @@ struct GemcutReaderImpl {
         }
     }
 
-    // ================================ the state ================================
-
     static GemcutState Compose(GemcutReader& r, bool inGame) {
         GemcutWork& w = Work(r);
         GemcutState s;
@@ -612,8 +609,6 @@ struct GemcutReaderImpl {
             return Publish(r, Compose(r, false));
         }
         if (!w.haveArea || t.status.areaSerial != r.m_areaSerial) {
-            // Everything read from the window is per area: the window is found again, the tiles read again
-            // (their gems from the cache).
             StartAgain(w);
             w.haveArea = true;
             r.m_areaSerial = t.status.areaSerial;
@@ -652,7 +647,6 @@ struct GemcutReaderImpl {
         w.wasOpen = we.visible;
         w.open = we.visible;
         if (opened) {
-            // Opened: the identity again (and the column and grid elements).
             Shape shape;
             if (!Validate(r, w.window, root, shape)) {
                 DropWindow(r);
@@ -686,14 +680,13 @@ struct GemcutReaderImpl {
             r.m_retry.Kick();
             return Publish(r, Compose(r, true));
         }
-        ReadSelection(r, m);
+        ReadSelection(r, m, t.nowMs);
         const UiElem be = g.UiRead(m.button);
         w.planShown = be.valid && be.visible;
         UpdateTabs(r, m, opened, t.nowMs);
         UpdateIndex(r, m, opened, t.nowMs);
         if (w.notSupport) {
-            // Its gems are no support gems: another gem cutting window passed the identity check. Refused
-            // for the area; the discovery passes it over.
+            // Another gem cutting window passed the identity check: refused for the area.
             if (w.rejected.size() < kMaxRejected) w.rejected.push_back(w.window);
             DropWindow(r);
             ResetIndex(w);

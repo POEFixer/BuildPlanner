@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
-# BuildPlanner - the gem table generator
 # make_gems.py - writes data/gems.json (the format core/GemData.h reads) from Path of Building
 # Community (PoE2) data: src/Data/Gems.lua for the gems, and src/Data/Skills/*.lua (the same commit)
 # for the colour of each gem's granted effect (Path of Building colours a gem by grantedEffect.color:
-# 1 str, 2 dex, 3 int) and for the number of active skills a gem adds to a group's list ("actives",
-# GemInfo::activeSkills: what a <Skill mainActiveSkill> counts). Standard library only.
+# 1 str, 2 dex, 3 int, 4 white, the game's colour of a gem without an attribute requirement) and for the
+# number of active skills a gem adds to a group's list ("actives", GemInfo::activeSkills: what a
+# <Skill mainActiveSkill> counts). Standard library only.
 #
 #   python -I tools/make_gems.py --pob <PathOfBuilding-PoE2 checkout or the src folder> \
 #       [--skills <folder with the Skills/*.lua files>] --commit <hash> [--commit-date <iso>] \
@@ -12,7 +12,8 @@
 #
 # --skills defaults to <src>/Data/Skills; fewer than 100 skills read is an error. A gem whose granted
 # effect has no colour in the Skills files gets the colour of its single highest attribute requirement
-# (reqStr / reqDex / reqInt), "none" when two tie or all are 0. --check compares with the existing file
+# (reqStr / reqDex / reqInt), "none" when two tie or all are 0. "meta": true comes from the gem's `meta`
+# tag (a skill gem whose sockets hold other skills). --check compares with the existing file
 # and exits 1 when it differs.
 #
 # Rows: one per gem id as Lua resolves Gems.lua (a key written twice keeps its LAST value), keyed by the
@@ -134,13 +135,16 @@ def gem_actives(gem, skills, support):
     return count
 
 
-_COLOR_NAMES = {1: 'str', 2: 'dex', 3: 'int'}
+_COLOR_NAMES = {1: 'str', 2: 'dex', 3: 'int', 4: 'none'}
 
 
 def gem_color(gem, skills):
     effect = gem.get('grantedEffectId')
     if effect in skills and skills[effect]['color'] is not None:
-        return _COLOR_NAMES.get(skills[effect]['color'], 'none'), True
+        color = skills[effect]['color']
+        if color not in _COLOR_NAMES:
+            raise LuaError('the skill %s has the unknown colour %d' % (effect, color))
+        return _COLOR_NAMES[color], True
     reqs = [(int(gem.get('reqStr') or 0), 'str'), (int(gem.get('reqDex') or 0), 'dex'), (int(gem.get('reqInt') or 0), 'int')]
     best = max(r[0] for r in reqs)
     if best <= 0 or sum(1 for r in reqs if r[0] == best) != 1:
@@ -168,6 +172,8 @@ def build_rows(gems, skills):
             row['variant'] = gem['variantId']
         row['name'] = name.strip()
         row['support'] = bool(support)
+        if tags.get('meta') is True and not support:
+            row['meta'] = True
         row['color'] = color
         if isinstance(gem.get('grantedEffectId'), str) and gem['grantedEffectId']:
             row['skill'] = gem['grantedEffectId']

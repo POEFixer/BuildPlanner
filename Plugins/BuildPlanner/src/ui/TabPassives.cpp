@@ -1,8 +1,7 @@
-// BuildPlanner - the Passives tab
+// TabPassives.cpp - the Passives tab: the plan of the tree overlay as text: what is compared, the counts, the next
+// objectives in order, what to refund or adjust, and what the build chooses on attribute passives and with the
+// weapon set points.
 // BP_TESTS_EXCLUDE: ImGui + the plugin SDK; not built into tests/.
-// TabPassives.cpp - the Passives tab: the plan as text (what the tree overlay draws): what is
-// compared, the counts, the next objectives in order, what to refund or adjust, and what the build
-// chooses on attribute passives and with the weapon set points.
 #include <algorithm>
 #include <map>
 #include <string>
@@ -45,7 +44,6 @@ const char* SetText(WeaponSet s) {
     return Tr("wset_none");
 }
 
-// What kind of passive an objective is, for the dim tag after its name.
 const char* KindText(const Node& n) {
     if (n.Is(kNodeKeystone)) return Tr("passives_kind_keystone");
     if (n.Is(kNodeJewel)) return Tr("passives_kind_jewel");
@@ -61,7 +59,7 @@ bool SameTextNoCase(const std::string& a, const char* b) {
     return i == a.size() && !b[i];
 }
 
-// ---- the plan card --------------------------------------------------------------------------
+// ---- the plan card ----
 
 void CountPill(const char* key, int n, ImU32 color, float lineRight, bool first) {
     const std::string text = TrF(key, {{"n", Num(n)}});
@@ -77,7 +75,6 @@ void PlanCard(App& app, const ActiveView& a, const PlanView& plan) {
     const std::string stageTitle = stage ? sui::TitleOr(stage->title, I18n::Key("common_tree_n"), stage->spec) : std::string();
     sui::Clipped(TrF("passives_following", {{"build", a.build->name}, {"stage", stageTitle}}), sui::AccentColor());
 
-    // Who the plan compares with.
     const std::shared_ptr<const GameView> view = app.View();
     const CharState& c = *view->character;
     if (c.valid) {
@@ -111,12 +108,11 @@ void PlanCard(App& app, const ActiveView& a, const PlanView& plan) {
                            .c_str());
     }
 
-    // What can make the plan misleading: each line names the cause and what to do.
     if (plan.classDiffers) sui::WarnLine(Tr("passives_class_differs"));
     if (plan.treeOlder) sui::WarnLine(Tr("passives_tree_older"));
     if (!p.unknownTarget.empty()) sui::WarnLine(TrF("passives_unknown_ids", {{"n", Num(static_cast<long long>(p.unknownTarget.size()))}}));
-    // Only against a known character: without one nothing is "what you have", and passives a jewel
-    // grants away from the tree would read as a fault of the build.
+    // Only against a known character: without one nothing is "what you have", and passives a jewel grants away
+    // from the tree would read as a fault of the build.
     if (p.unreachable > 0 && plan.charKnown) sui::WarnLine(TrF("passives_unreachable", {{"n", Num(p.unreachable)}}));
 
     // "Earlier trees first" only does something from the second stage on.
@@ -129,11 +125,11 @@ void PlanCard(App& app, const ActiveView& a, const PlanView& plan) {
     }
     if (changed) {
         app.EditConfig().useTiers = tiers;
-        app.ConfigChanged();   // `a` and `plan` are stale from here on: nothing below reads them
+        app.ConfigChanged();   // the next Pump() rebuilds the plan
     }
 }
 
-// ---- next objectives ------------------------------------------------------------------------
+// ---- next objectives ----
 
 struct ObjectiveCols {
     float number = 0, points = 0;
@@ -163,7 +159,7 @@ void ObjectiveTable(const char* id, const std::vector<ObjectiveRow>& rows, const
         if (row.node < tree.nodes.size()) {
             const Node& n = tree.nodes[row.node];
             const std::string& name = n.NameFor(plan.className, plan.ascendancyName);
-            // "Jewel Socket  jewel socket" says nothing twice: no tag that only repeats the name.
+            // No tag that only repeats the name ("Jewel Socket  jewel socket").
             const char* kind = SameTextNoCase(name, KindText(n)) ? "" : KindText(n);
             // The kind tag and "not reachable yet" follow the name on the same line while they fit.
             const std::string tag = !row.reachable ? std::string(Tr("passives_not_reachable")) : std::string(kind);
@@ -190,7 +186,7 @@ void ObjectiveTable(const char* id, const std::vector<ObjectiveRow>& rows, const
 
         if (cols.fromTree) {
             ImGui::TableSetColumnIndex(3);
-            // tier = the 1-based index of the earlier tree of the build that already had this objective.
+            // 1-based: the earlier tree of the build that already had this objective.
             if (row.tier >= 1 && row.tier <= static_cast<int>(a.stages.size())) {
                 const Stage& s = a.stages[static_cast<size_t>(row.tier - 1)];
                 sui::Clipped(sui::TitleOr(s.title, I18n::Key("common_tree_n"), s.spec), dim);
@@ -222,7 +218,6 @@ void ObjectivesCard(const ActiveView& a, const PlanView& plan, const PassiveTree
     ObjectiveCols cols;
     cols.number = sui::MaxTextWidth({"#", "000"});
     cols.points = sui::MaxTextWidth({Tr("passives_col_points"), "00 +0"});
-    // The "from tree" column only when the tiers put something into it.
     const auto anyTier = [](const std::vector<ObjectiveRow>& rows) {
         return std::any_of(rows.begin(), rows.end(), [](const ObjectiveRow& r) { return r.tier > 0; });
     };
@@ -237,7 +232,7 @@ void ObjectivesCard(const ActiveView& a, const PlanView& plan, const PassiveTree
     }
 }
 
-// ---- refund and adjust ----------------------------------------------------------------------
+// ---- refund and adjust ----
 
 // Chips on as many lines as they need.
 void ChipFlow(const std::vector<std::string>& texts, ImU32 color) {
@@ -248,9 +243,8 @@ void ChipFlow(const std::vector<std::string>& texts, ImU32 color) {
     }
 }
 
-// What the character took on a passive whose effect it picks, in the change column's words: the
-// attribute, else the name of its other pick (a Pathfinder alternate on an attribute node, a variant
-// choice), else "no attribute".
+// What the character took on a passive whose effect it picks: the attribute, else the name of its other pick (a
+// Pathfinder alternate on an attribute node, a variant choice), else "no attribute".
 std::string HaveText(const Node& n, const PassiveTree& tree, Attr have, uint16_t haveVariant) {
     if (have != Attr::None) return AttrText(have);
     if (const VariantChoice* c = n.ChoiceById(haveVariant)) return c->name;
@@ -266,7 +260,7 @@ void ChangesCard(const PlanView& plan, const PassiveTree& tree) {
     const sui::Card card("##bp_changes");
     PluginUi::Heading(ICON_FA_ROTATE_LEFT, Tr("passives_changes_title"), Tr("passives_changes_help"));
 
-    // Refunds: one chip per name with a count (small passives share names), notables first.
+    // One chip per name with a count (small passives share names), objectives first.
     if (p.wrong + p.ascWrong > 0) {
         std::map<std::string, std::pair<int, bool>> byName;   // name -> (count, is an objective)
         for (size_t i = 0; i < p.state.size() && i < tree.nodes.size(); ++i) {
@@ -289,7 +283,6 @@ void ChangesCard(const PlanView& plan, const PassiveTree& tree) {
             PluginUi::Hint(TrF("common_and_more", {{"n", Num(static_cast<long long>(byName.size() - chips.size()))}}).c_str());
     }
 
-    // Adjustments: the passive and what to change on it.
     if (adjust > 0) {
         if (p.wrong + p.ascWrong > 0) ImGui::Spacing();
         sui::Caption(TrF("passives_adjust_list", {{"n", Num(adjust)}}).c_str());
@@ -332,7 +325,7 @@ void ChangesCard(const PlanView& plan, const PassiveTree& tree) {
     }
 }
 
-// ---- attribute choices and weapon sets ------------------------------------------------------
+// ---- attribute choices and weapon sets ----
 
 void ChoicesCard(const BuildSpec& spec, const PassiveTree& tree) {
     const size_t attrs = spec.attrStr.size() + spec.attrDex.size() + spec.attrInt.size();
@@ -344,7 +337,7 @@ void ChoicesCard(const BuildSpec& spec, const PassiveTree& tree) {
         const auto in = [id](const std::vector<uint16_t>& list) { return std::binary_search(list.begin(), list.end(), id); };
         if (!in(spec.attrStr) && !in(spec.attrDex) && !in(spec.attrInt)) ++unassigned;
     }
-    const size_t sets = spec.weaponSet1.size() + spec.weaponSet2.size();
+    const size_t sets = spec.weaponSet1.size() + spec.weaponSet2.size() + spec.weaponSet3.size();
     if (attrs + unassigned + sets == 0) return;
 
     ImGui::Spacing();
@@ -373,6 +366,8 @@ void ChoicesCard(const BuildSpec& spec, const PassiveTree& tree) {
         PluginUi::Hint(TrF("passives_wset_counts", {{"one", Num(static_cast<long long>(spec.weaponSet1.size()))},
                                                     {"two", Num(static_cast<long long>(spec.weaponSet2.size()))}})
                            .c_str());
+        if (!spec.weaponSet3.empty())   // only a Master at Arms has it
+            PluginUi::Hint(TrF("passives_wset_count_three", {{"n", Num(static_cast<long long>(spec.weaponSet3.size()))}}).c_str());
     }
 }
 
@@ -384,7 +379,6 @@ void DrawTabPassives(App& app) {
         return;
     }
     PlanCard(app, app.Active(), app.Plan());
-    // Taken again after the plan card: its checkbox changes a setting the plan is built from.
     const ActiveView& a = app.Active();
     const PlanView& plan = app.Plan();
     const std::shared_ptr<const PassiveTree> tree = app.Tree();

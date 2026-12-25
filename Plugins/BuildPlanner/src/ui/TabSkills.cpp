@@ -1,8 +1,6 @@
-// BuildPlanner - the Skills tab
+// TabSkills.cpp - the Skills tab: the skill set in effect, group by group, and what the character already has of
+// it when that is known.
 // BP_TESTS_EXCLUDE: ImGui + the plugin SDK; not built into tests/.
-// TabSkills.cpp - the Skills tab: the skill set in effect, group by group: the
-// main skill with its level, the group's label, the support gems as chips, and what the character
-// already has of it when that is known.
 #include <string>
 #include <vector>
 
@@ -40,12 +38,12 @@ void SupportChip(const SupportAdvice& support, const BuildGem* gem, float lineRi
         break;
     case Have::Unknown: break;
     }
-    const std::string text = std::string(icon) + support.name;
+    const std::string name = sui::GemName(support.name);
+    const std::string text = icon + name;
     if (!first && sui::ChipFits(text.c_str(), lineRight)) ImGui::SameLine();
     sui::Chip(text.c_str(), sui::Legible(theme::GemColor(support.color)));
 
-    // The tip: the gem, its level in the build, and what to do about it.
-    std::string tip = support.name;
+    std::string tip = name;
     if (gem) {
         const std::string level = LevelText(gem->level, gem->quality);
         if (!level.empty()) tip += "\n" + level;
@@ -102,7 +100,6 @@ void GroupBlock(const GroupAdvice& g, const BuildSkillGroup* group, bool charKno
         sui::Pill(pill, pillColor);
     }
 
-    // The supports, under the name.
     ImGui::SetCursorPosX(nameX);
     if (g.supports.empty()) {
         const sui::TextColor c(sui::DimColor());
@@ -141,7 +138,6 @@ void DrawTabSkills(App& app) {
         sui::Clipped(TrF("skills_set_line", {{"set", sui::TitleOr(set->title, I18n::Key("common_skill_set_n"), a.sets.skillSet)}}),
                      sui::AccentColor());
 
-        // What the comparison stands on.
         const SkillsState& skills = *view->skills;
         if (advice.charKnown) {
             const int all = static_cast<int>(advice.groups.size());
@@ -169,7 +165,7 @@ void DrawTabSkills(App& app) {
             }
         }
     }
-    // After the last read of the advice: the setting rebuilds it.
+    // After the last read of the advice.
     if (grantedChanged) {
         app.EditConfig().showGrantedSkills = granted;
         app.ConfigChanged();
