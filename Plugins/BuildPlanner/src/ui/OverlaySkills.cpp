@@ -152,8 +152,10 @@ void DrawColumn(ImDrawList* dl, App& app, const SkillAdvice& advice, const theme
         // As many names as fit in the panel's head area (the "Build skills" window has them all), then "+n".
         const float headRoom = sf.clip.y - gap - (sf.panel.y + m) - PluginUi::PanelPadding().y * 2.0f - theme::FontPx(0.85f);
         const float chipHeight = theme::ChipSize("A").y + PluginUi::SnapPx(Em() * 0.2f);
-        const int rows = std::max(1, static_cast<int>(headRoom / chipHeight));
         const int total = static_cast<int>(std::min<size_t>(advice.missing.size(), kMaxMissing));
+        // the controller Skills window has no head area (its list starts at its top): every name, the card
+        // grows downwards and pushes the block cards.
+        const int rows = state.tooltipSource.focus ? total : std::max(1, static_cast<int>(headRoom / chipHeight));
         float widths[kMaxMissing];
         for (int i = 0; i < total; ++i) {
             const int idx = advice.missing[static_cast<size_t>(i)];

@@ -207,6 +207,7 @@ inline constexpr PluginSDK::I18n::Entry kPluginLangEn[] = {
     { "gc_missing_skills", "Missing skills: {n}" },
     { "gc_more_skills", "Skills not shown: {n}" },
     { "gc_no_build_skills", "Your character has none of the build's skills" },
+    { "gc_all_skills_have", "You have every skill of the build" },
     { "gc_sockets_unknown", "The plugin does not see what is socketed in this skill: every support of the build is marked." },
     { "gear_col_equipped", "You wear" },
     { "gear_col_item", "Build item" },

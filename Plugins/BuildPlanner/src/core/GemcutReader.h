@@ -123,6 +123,8 @@ struct GemcutState {
     uint64_t selectedTab = 0;               // the selected tab element (diagnostics)
     std::string selectedGemId;              // Skill: ItemRead(entity).path = PoB gemId
     std::string selectedName;               // Skill: ItemRead(entity).baseName (localized, at most kMaxNameBytes)
+    bool skillGems = false;                 // the window lists skill gems (an Uncut Skill / Spirit Gem used):
+                                            // selection AllGems, entity 0; the tiles are skill gems
     bool planButtonShown = false;           // open: the game's "Show Build Plan" button is visible (the game's
                                             // own Build Planner has a plan loaded and filters the window by it)
 

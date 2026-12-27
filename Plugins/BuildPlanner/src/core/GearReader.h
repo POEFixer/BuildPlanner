@@ -72,12 +72,18 @@ struct TooltipSource {
     uint64_t manager = 0;
     uint32_t hovered = 0, owner = 0, mouseX = 0, mouseY = 0;   // Offsets::mgrHovered, mgrTooltipOwner, mgrMouseX / Y
     uint32_t tooltips = 0, stride = 0;                         // Offsets::uiElemTooltips, uiTooltipStride
+    bool focus = false;           // controller UI: the manager's tooltip owner follows the pad's focus (and
+                                  // the mouse); the game draws that tooltip in its popup layer, not as the
+                                  // owner's child, so the owner is trusted and the rect comes from `popup`
+    uint64_t popup = 0;           // the controller GameUI's "popup_manager" (0 = not found)
     bool operator==(const TooltipSource&) const = default;
 };
 
 // WATCHER thread: the UI manager of the panel root `gameUiRoot` (3 reads). manager == 0 when the
 // root, the manager pointer or its root check fails.
 TooltipSource FindTooltipSource(IGame& game, const Offsets& offsets, uint64_t gameUiRoot);
+// mark `s` as the controller UI's (gamepad) and find its popup layer below `gameUiRoot`.
+void SetFocusMode(IGame& game, TooltipSource& s, uint64_t gameUiRoot, bool gamepad);
 
 // The tooltip the game shows now.
 struct GameTooltip {

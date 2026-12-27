@@ -155,6 +155,21 @@ GemcutAdvice MatchGemcut(const BuildData& build, const SkillAdvice& advice, cons
         if (advice.skillSet < 0 || static_cast<size_t>(advice.skillSet) >= build.skillSets.size()) return a;
         const BuildSkillSet& set = build.skillSets[static_cast<size_t>(advice.skillSet)];
         Tiles tiles(state, gems);
+        if (state.skillGems) {
+            // an Uncut Skill Gem: the build's own skill gems the character does not have (granted skills cannot be cut).
+            if (!advice.charKnown) return a;
+            a.card = GemcutCard::MissingSkills;
+            for (const int gi : advice.missing) {
+                if (gi < 0 || static_cast<size_t>(gi) >= advice.groups.size()) continue;
+                const GroupAdvice& ga = advice.groups[static_cast<size_t>(gi)];
+                const BuildGem* main = GemOf(set, ga, ga.mainGem);
+                if (ga.granted || !main || main->support) continue;
+                a.missing.push_back(gi);
+                tiles.MarkGem(*main, GemcutMark::Add, false);
+            }
+            tiles.Collect(a);
+            return a;
+        }
         const TabPairs pairs(set, advice, skills, gems, state);
 
         if (state.selection == GemcutSelection::AllGems) {

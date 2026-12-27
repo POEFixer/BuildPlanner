@@ -109,6 +109,12 @@ struct TreeTable {
     bool found = false;                        // true = the fields below are valid (problem == None)
     std::shared_ptr<const PassiveTree> tree;   // the tree data the nodes were resolved against
     uint64_t uiRoot = 0, panel = 0, canvas = 0;
+    // the gamepad passive tree is a controller panel whose canvas hangs a few levels below the root
+    // child (`panel`). canvasParent = the canvas' parent (0 = `panel`, the keyboard/mouse layout);
+    // openChain = the elements between `panel` and the canvas, every one of which must be visible too.
+    uint64_t canvasParent = 0;
+    std::vector<uint64_t> openChain;
+    bool gamepad = false;
     float canvasW = 0;                         // the canvas' unscaled width (constant, 37116)
     int canvasChildren = 0;                    // revalidation: the canvas must keep this child count
     std::vector<TreeNodeUi> nodes;             // sorted by id, unique

@@ -68,6 +68,21 @@ bool IsPanelSize(const UiElem& e) {
 
 bool GroupLike(const UiElem& e) { return e.valid && e.childCount >= 1 && e.childCount <= kMaxGroupChildren; }
 
+// the gamepad tree search below the root's children (TreeReaderImpl::TryDeep).
+constexpr int kMaxDeepDepth = 4;
+constexpr size_t kMaxDeepVisits = 3000;   // UiRead calls per discovery for the whole search
+
+// is the tree panel shown? The panel's own bit and, on the gamepad layout, every element between it
+// and the canvas (UiElem::visible is an element's own bit only).
+bool PanelOpen(IGame& g, const TreeTable& t, const UiElem& panel) {
+    if (!panel.valid || !panel.visible) return false;
+    for (const uint64_t e : t.openChain) {
+        const UiElem x = g.UiRead(e);
+        if (!x.valid || !x.visible) return false;
+    }
+    return true;
+}
+
 // The node id chain: [element + nodeSkillInfo] -> [+ skillInfoRow] -> u16 at + rowGraphId.
 std::optional<uint16_t> ResolveId(IGame& game, const Offsets& o, uint64_t element) {
     const uint64_t info = game.Ptr(element + o.nodeSkillInfo);
@@ -142,6 +157,9 @@ struct TreeReaderImpl {
             t->uiRoot = diag->uiRoot;
             t->panel = diag->panel;
             t->canvas = diag->canvas;
+            t->canvasParent = diag->canvasParent;
+            t->openChain = diag->openChain;
+            t->gamepad = diag->gamepad;
             t->canvasW = diag->canvasW;
             t->canvasChildren = diag->canvasChildren;
             t->ascendancy = diag->ascendancy;
@@ -186,9 +204,9 @@ struct TreeReaderImpl {
         if (now - r.m_mismatchMs >= kMismatchRewalkMs || now < r.m_mismatchMs) return false;
         if (r.m_game.GameUiRoot() != k->uiRoot) return false;
         const UiElem pe = r.m_game.UiRead(k->panel);
-        if (!IsPanelSize(pe)) return false;
+        if (!pe.valid || (!k->gamepad && !IsPanelSize(pe))) return false;
         const UiElem ce = r.m_game.UiRead(k->canvas);
-        return ce.valid && ce.parent == k->panel && ce.childCount == k->canvasChildren;
+        return ce.valid && ce.parent == (k->canvasParent ? k->canvasParent : k->panel) && ce.childCount == k->canvasChildren;
     }
 
     // The canvas of a panel candidate: (address, element), address 0 when it has none.
@@ -448,6 +466,7 @@ struct TreeReaderImpl {
             t->hudVisible = he.valid && he.visible;
         }
         t->tooltipSource = FindTooltipSource(g, r.m_off, root);
+        SetFocusMode(g, t->tooltipSource, root, t->gamepad);
 
         t->problem = TreeProblem::None;
         t->found = true;
@@ -482,6 +501,51 @@ struct TreeReaderImpl {
         case TreeProblem::NoCanvas: return 2;
         default: return 1;
         }
+    }
+
+    // the gamepad tree. Below one root child (`top`, the panel for open/close), breadth first and at
+    // most kMaxDeepDepth levels down through elements of 1..kMaxPanelChildren children: an element of
+    // >= kMinCanvasChildren children whose nodes the sample knows is the canvas. The occluder candidates are
+    // the other children of every element on the way down.
+    static BuildResult TryDeep(TreeReader& r, uint64_t root, uint64_t top, size_t& visits) {
+        BuildResult res;
+        struct Item {
+            uint64_t el;
+            int depth;
+            size_t from;   // index of the parent item, SIZE_MAX for `top`
+        };
+        std::vector<Item> q{{top, 0, SIZE_MAX}};
+        for (size_t qi = 0; qi < q.size() && visits < kMaxDeepVisits; ++qi) {
+            const Item it = q[qi];
+            ++visits;
+            const UiElem e = r.m_game.UiRead(it.el);
+            if (!e.valid) continue;
+            if (it.depth > 0 && e.childCount >= kMinCanvasChildren) {
+                if (!SampleKnows(r, it.el)) {
+                    if (Rank(TreeProblem::NoNodes) > Rank(res.problem)) res.problem = TreeProblem::NoNodes;
+                    continue;
+                }
+                std::vector<uint64_t> path;   // top .. the canvas' parent
+                for (size_t i = it.from; i != SIZE_MAX; i = q[i].from) path.push_back(q[i].el);
+                std::reverse(path.begin(), path.end());
+                std::vector<uint64_t> occ;
+                for (const uint64_t a : path)
+                    for (const uint64_t k : r.m_game.UiChildren(a))
+                        if (k != it.el && std::find(path.begin(), path.end(), k) == path.end()) occ.push_back(k);
+                BuildResult b = Build(r, root, top, occ, it.el, e, false);
+                if (b.table) {
+                    b.table->gamepad = true;
+                    SetFocusMode(r.m_game, b.table->tooltipSource, root, true);   // the pad's focus owns the tooltip
+                    b.table->canvasParent = path.back();
+                    b.table->openChain.assign(path.begin() + 1, path.end());
+                }
+                return b;
+            }
+            if (it.depth >= kMaxDeepDepth || e.childCount < 1 || e.childCount > kMaxPanelChildren) continue;
+            for (const uint64_t k : r.m_game.UiChildren(it.el))
+                if (PlausibleObject(k)) q.push_back({k, it.depth + 1, qi});
+        }
+        return res;
     }
 
     // Discovery: the shortcut slot first (it must pass the same test), then every panel-root child.
@@ -520,6 +584,16 @@ struct TreeReaderImpl {
                 return res;
             if (Rank(res.problem) > Rank(best.problem)) best = std::move(res);
         }
+        // no keyboard/mouse tree panel among the root's children: look for the gamepad tree below them.
+        size_t visits = 0;
+        for (const uint64_t k : kids) {
+            if (!PlausibleObject(k) || visits >= kMaxDeepVisits) continue;
+            BuildResult res = TryDeep(r, root, k, visits);
+            if (res.problem == TreeProblem::None || res.problem == TreeProblem::DataMismatch ||
+                res.problem == TreeProblem::ReadFailed)
+                return res;
+            if (Rank(res.problem) > Rank(best.problem)) best = std::move(res);
+        }
         return best;
     }
 
@@ -527,7 +601,7 @@ struct TreeReaderImpl {
     static bool Revalidate(TreeReader& r, const TreeTable& t) {
         if (r.m_game.GameUiRoot() != t.uiRoot) return false;
         const UiElem ce = r.m_game.UiRead(t.canvas);
-        if (!ce.valid || ce.childCount != t.canvasChildren || ce.parent != t.panel || std::fabs(ce.w - t.canvasW) > kSizeTolerance)
+        if (!ce.valid || ce.childCount != t.canvasChildren || ce.parent != (t.canvasParent ? t.canvasParent : t.panel) || std::fabs(ce.w - t.canvasW) > kSizeTolerance)
             return false;
         if (t.nodes.empty()) return false;
         const size_t n = t.nodes.size();
@@ -587,6 +661,7 @@ struct TreeReaderImpl {
         if (justOpened || now - r.m_lastSourceMs >= kTooltipSourceMs || now < r.m_lastSourceMs) {
             r.m_lastSourceMs = now;
             source = FindTooltipSource(r.m_game, r.m_off, t.uiRoot);
+            SetFocusMode(r.m_game, source, t.uiRoot, t.gamepad);
         }
         std::vector<std::pair<size_t, bool>> flips;
         if (justOpened || now - r.m_lastVisibleMs >= kVisibilityRefreshMs || now < r.m_lastVisibleMs) {
@@ -634,7 +709,7 @@ struct TreeReaderImpl {
 
         if (r.m_table) {
             const UiElem panel = r.m_game.UiRead(r.m_table->panel);
-            const bool open = panel.valid && panel.visible;
+            const bool open = PanelOpen(r.m_game, *r.m_table, panel);
             const bool justOpened = open && !r.m_wasOpen;
             const bool due = r.m_forceValidate || justOpened || now - r.m_lastValidateMs >= kRevalidateMs || now < r.m_lastValidateMs;
             if (due) {
@@ -689,7 +764,7 @@ struct TreeReaderImpl {
             r.m_lastHudMs = now;
             r.m_lastSourceMs = now;
             const UiElem panel = r.m_game.UiRead(r.m_table->panel);
-            w.open = panel.valid && panel.visible;
+            w.open = PanelOpen(r.m_game, *r.m_table, panel);
             r.m_wasOpen = w.open;
             w.table = r.m_table;
             return w;
@@ -804,7 +879,7 @@ namespace {
 // The pose itself (TreePose without the tooltip); false = nothing may be drawn.
 bool PoseOf(IGame& game, const TreeTable& table, TreePose& p) {
     const UiElem pe = game.UiRead(table.panel);
-    p.panelVisible = pe.valid && pe.visible;
+    p.panelVisible = PanelOpen(game, table, pe);
     const UiElem ce = game.UiRead(table.canvas);
     if (!pe.valid || !ce.valid) return false;
     // [0] the canvas, then the panel's occluders, then the HUD's parts.
@@ -883,7 +958,7 @@ TreePose ReadTreePose(IGame& game, const TreeTable& table) {
         }
         GameHover hover;
         p.tooltip = ReadGameTooltip(game, table.tooltipSource, &hover);
-        if (!p.tooltip.ok && hover.ok && p.ok && p.panelVisible) {
+        if (!p.tooltip.ok && p.tooltip.owner == 0 && hover.ok && p.ok && p.panelVisible) {
             const TreeNodeUi* node = NodeAt(table, p, hover.mouse);
             if (node != nullptr) p.tooltip = ReadTooltipOf(game, table.tooltipSource, node->element, hover.mouse);
         }

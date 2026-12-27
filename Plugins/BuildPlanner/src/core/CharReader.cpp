@@ -18,6 +18,7 @@
 //   - Class without ascendancy nodes: the player path's class unless the class start with an
 //     allocated neighbour belongs to another class (then unknown: the planner takes the build's).
 #include "CharReader.h"
+#include "RootLayout.h"   // gamepad root shift
 
 #include <algorithm>
 #include <cstring>
@@ -543,8 +544,9 @@ struct CharReaderImpl {
         IGame& g = r.m_game;
         const Offsets& o = r.m_off;
         std::vector<uint64_t> holders;
-        const uint64_t sd = g.Ptr(root + o.serverDataSlot);
-        if (PlausibleObject(sd)) {
+        for (const uint32_t shift : kRootShifts) {   // the ServerData slot of either input mode's root
+            const uint64_t sd = g.Ptr(root + o.serverDataSlot + shift);
+            if (!PlausibleObject(sd)) continue;
             uint64_t v[3] = {};
             if (g.Read(sd + o.serverDataPsdVector, v, sizeof(v)) && VectorCount(v[0], v[1], v[2], 8, kMaxPsdVector) > 0)
                 holders.push_back(g.Ptr(v[0]));
@@ -671,6 +673,8 @@ struct CharReaderImpl {
     static bool Probe(CharReader& r, uint64_t root, const TreeTable* table, Attempt& best) {
         const Offsets& o = r.m_off;
         std::vector<uint32_t> psdSlots{o.psdSlot};
+        // the gamepad root's PSD slot next, before any scan (validated by the full read like a scanned slot).
+        if (o.psdSlot + kGamepadRootShift <= kMaxOffsetValue) psdSlots.push_back(o.psdSlot + kGamepadRootShift);
         for (const uint32_t s : ScanPsdSlots(r, root, table))
             if (std::find(psdSlots.begin(), psdSlots.end(), s) == psdSlots.end()) psdSlots.push_back(s);
         for (const uint32_t psdSlot : psdSlots) {

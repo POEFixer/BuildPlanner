@@ -75,7 +75,8 @@ enum class GemcutCard : uint8_t {
     None = 0,      // nothing to show: no selection, or the build has no skill set to compare
     Skill,         // the selected skill is one of the build: group, chips, complete
     NotInBuild,    // the selected skill is not in the build: name only
-    AllGems        // "All Gems": rows, completeSkills
+    AllGems,       // "All Gems": rows, completeSkills
+    MissingSkills  // an Uncut Skill / Spirit Gem window: the build's skills the character lacks (missing)
 };
 
 struct GemcutChip {
@@ -113,6 +114,9 @@ struct GemcutAdvice {
     std::vector<GemcutRow> rows;          // PoB order
     int completeSkills = 0;               // skills the character has with every support socketed (no row)
     int missingSkills = 0;                // skills of the build the character does not have (no row)
+
+    // MissingSkills: indices into SkillAdvice::groups, PoB order; their main gems' tiles get Add.
+    std::vector<int> missing;
 
     // Tile marks:
     std::vector<GemcutTileMark> tiles;    // each tile at most once

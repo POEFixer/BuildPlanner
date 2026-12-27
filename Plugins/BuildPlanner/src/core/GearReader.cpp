@@ -19,6 +19,14 @@ namespace {
 
 constexpr const char* kIndicatorName = "build_planner_indicator";
 constexpr int kFindDepth = 3;
+// the controller inventory. The host answers the GameUI itself with a controller; the inventory then
+// is the parent of the element named kGamepadPage (GameUI > panel host > panels_parent > slot > panel >
+// page), and its slots sit deeper: page > equip_inventory_root > one-child wrapper > slot > indicator.
+constexpr const char* kGamepadPage = "main_inventory_page";
+constexpr int kGamepadPageDepth = 6;
+constexpr int kGamepadFindDepth = 6;
+constexpr int kMaxWrapperClimb = 3;
+constexpr const char* kGamepadEquipRoot = "equip_inventory_root";   // the controller slots' container
 constexpr int kFindMaxResults = 64;
 constexpr size_t kMaxSlotChildren = 16;
 constexpr int64_t kItemsOpenMs = 250, kItemsClosedMs = 2000;
@@ -127,7 +135,7 @@ bool ReadHover(IGame& g, const TooltipSource& s, GameHover& h) {
     return true;
 }
 
-GameTooltip TooltipOfImpl(IGame& g, const TooltipSource& s, uint64_t owner, Vec2 mouse) {
+GameTooltip TooltipOfImpl(IGame& g, const TooltipSource& s, uint64_t owner, Vec2 mouse, bool mouseTest = true) {
     GameTooltip t;
     if (s.manager == 0 || !PlausibleObject(owner) || s.stride < 8 || s.stride > kMaxTooltipStride) return t;
     uint64_t v[2] = {};
@@ -156,8 +164,8 @@ GameTooltip TooltipOfImpl(IGame& g, const TooltipSource& s, uint64_t owner, Vec2
         Rect r[3];
         g.UiRects(addrs, n, r);
         const Rect& o = r[0];
-        if (!UsableRect(o) || mouse.x < o.x - kMouseSlack || mouse.y < o.y - kMouseSlack || mouse.x > o.Right() + kMouseSlack ||
-            mouse.y > o.Bottom() + kMouseSlack)
+        if (!UsableRect(o) || (mouseTest && (mouse.x < o.x - kMouseSlack || mouse.y < o.y - kMouseSlack || mouse.x > o.Right() + kMouseSlack ||
+            mouse.y > o.Bottom() + kMouseSlack)))
             return t;   // the mouse is not on it: not shown
         Rect box;
         for (size_t i = 1; i < n; ++i)
@@ -172,7 +180,40 @@ GameTooltip TooltipOfImpl(IGame& g, const TooltipSource& s, uint64_t owner, Vec2
     return t;
 }
 
+// the card the controller UI shows in its popup layer: the union of the popup's visible grandchildren
+// with a sane tooltip rect (its direct children are a full-screen holder and an "Inspect Mode" label).
+Rect PopupRect(IGame& g, uint64_t popup) {
+    Rect box;
+    if (!PlausibleObject(popup)) return box;
+    const UiElem pe = g.UiRead(popup);
+    if (!pe.valid || !pe.visible) return box;
+    const std::vector<uint64_t> kids = g.UiChildren(popup);
+    for (size_t i = 0; i < kids.size() && i < 8; ++i) {
+        const UiElem ke = g.UiRead(kids[i]);
+        if (!ke.valid || !ke.visible) continue;
+        const std::vector<uint64_t> gk = g.UiChildren(kids[i]);
+        for (size_t j = 0; j < gk.size() && j < 8; ++j) {
+            const UiElem ge = g.UiRead(gk[j]);
+            if (!ge.valid || !ge.visible) continue;
+            const Rect r = g.UiRect(gk[j]);
+            if (SaneTooltipRect(r)) box = Union(box, r);
+        }
+    }
+    return box;
+}
+
 } // namespace
+
+void SetFocusMode(IGame& g, TooltipSource& s, uint64_t root, bool gamepad) {
+    s.focus = gamepad && s.manager != 0;
+    s.popup = 0;
+    if (!s.focus) return;
+    try {
+        const std::vector<uint64_t> f = g.UiFind(root, "popup_manager", 1, false, 1);
+        if (!f.empty() && PlausibleObject(f[0])) s.popup = f[0];
+    } catch (...) {
+    }
+}
 
 TooltipSource FindTooltipSource(IGame& g, const Offsets& o, uint64_t root) {
     TooltipSource s;
@@ -202,6 +243,17 @@ GameTooltip ReadGameTooltip(IGame& g, const TooltipSource& s, GameHover* hover) 
         GameHover h;
         if (!ReadHover(g, s, h)) return {};
         if (hover) *hover = h;
+        if (s.focus && h.owner != 0) {
+            // the controller UI: the owner is the focused element; its card is in the popup layer.
+            GameTooltip t = TooltipOfImpl(g, s, h.owner, h.mouse, false);
+            if (t.ok) return t;
+            const UiElem oe = g.UiRead(h.owner);
+            if (!oe.valid || !oe.visible) return {};
+            t.owner = h.owner;
+            t.rect = PopupRect(g, s.popup);
+            t.ok = t.rect.ok;
+            return t;   // owner set even when the card's rect is unknown (ok false)
+        }
         if (h.owner != 0) {
             const GameTooltip t = TooltipOfImpl(g, s, h.owner, h.mouse);
             if (t.ok) return t;
@@ -282,6 +334,8 @@ struct GearWork {
     int itemFailures = 0;                           // consecutive failed item reads
     bool sourceDue = true;                          // look the tooltip source up on the next tick
     int64_t lastSourceMs = 0;
+    bool gamepad = false;                           // the panel is the controller inventory
+    uint64_t gamepadPanel = 0;                      // the controller inventory found last (re-found when it no longer reads)
 };
 
 struct GearReaderImpl {
@@ -328,7 +382,9 @@ struct GearReaderImpl {
         IGame& g = r.m_game;
         const Offsets& o = r.m_off;
         d = Discovery{};
-        const std::vector<uint64_t> indicators = g.UiFind(panel, kIndicatorName, kFindDepth, false, kFindMaxResults);
+        const bool gamepad = Work(r).gamepad;
+        const std::vector<uint64_t> indicators =
+            g.UiFind(panel, kIndicatorName, gamepad ? kGamepadFindDepth : kFindDepth, false, kFindMaxResults);
         struct Cand {
             uint64_t slot = 0, container = 0;
             bool visible = false;
@@ -346,7 +402,37 @@ struct GearReaderImpl {
                 d.torn = true;
                 continue;
             }
-            cands.push_back({ie.parent, se.parent, se.visible});
+            // the controller inventory wraps every slot in an element of its own: the container is the
+            // first ancestor with more than one child, and a hidden wrapper hides the slot.
+            uint64_t container = se.parent;
+            bool visible = se.visible;
+            // The gloves and boots sit in a wrapper of two children: climb to "equip_inventory_root" when it is
+            // within kMaxWrapperClimb steps, else over one-child wrappers only.
+            uint64_t named = 0;
+            bool namedVisible = visible;
+            int climbed = 0;
+            for (uint64_t a = container; gamepad && named == 0 && PlausibleObject(a);) {
+                const UiElem ae = g.UiRead(a);
+                if (!ae.valid) break;
+                if (g.UiControlName(a) == kGamepadEquipRoot) {
+                    named = a;
+                    break;
+                }
+                namedVisible = namedVisible && ae.visible;
+                if (++climbed > kMaxWrapperClimb) break;
+                a = ae.parent;
+            }
+            if (named != 0) {
+                container = named;
+                visible = namedVisible;
+            }
+            for (int up = 0; gamepad && named == 0 && up < kMaxWrapperClimb && PlausibleObject(container); ++up) {
+                const UiElem ce = g.UiRead(container);
+                if (!ce.valid || ce.childCount != 1) break;
+                visible = visible && ce.visible;
+                container = ce.parent;
+            }
+            cands.push_back({ie.parent, container, visible});
         }
         // The container holding the most slot elements.
         uint64_t container = 0;
@@ -619,14 +705,48 @@ std::shared_ptr<const GearState> GearReader::Tick(const WatchTick& t) {
         const uint64_t root = m_game.GameUiRoot();
         if (w.sourceDue || t.nowMs - w.lastSourceMs >= kTooltipSourceMs || t.nowMs < w.lastSourceMs) {
             s.tooltipSource = FindTooltipSource(m_game, m_off, root);
+            SetFocusMode(m_game, s.tooltipSource, root, w.gamepad);
             w.lastSourceMs = t.nowMs;
             w.sourceDue = false;
         }
         // Only a child of the GameUI is the inventory panel: with a controller the host answers the GameUI
         // itself, which is visible all the time.
-        const uint64_t panel = m_game.InventoryPanelRoot();
-        const UiElem pe = PlausibleObject(panel) && panel != root ? m_game.UiRead(panel) : UiElem{};
+        uint64_t panel = m_game.InventoryPanelRoot();
+        UiElem pe = PlausibleObject(panel) && panel != root ? m_game.UiRead(panel) : UiElem{};
+        bool gamepad = false;
         if (!pe.valid || pe.parent != root) {
+            // the controller inventory, looked up only when the last one no longer reads.
+            UiElem ge = PlausibleObject(w.gamepadPanel) ? m_game.UiRead(w.gamepadPanel) : UiElem{};
+            if (!ge.valid || !PlausibleObject(ge.parent)) {
+                w.gamepadPanel = 0;
+                for (const uint64_t page : m_game.UiFind(root, kGamepadPage, kGamepadPageDepth, false, 4)) {
+                    const UiElem pg = m_game.UiRead(page);
+                    if (!pg.valid || !PlausibleObject(pg.parent)) continue;
+                    w.gamepadPanel = pg.parent;
+                    ge = m_game.UiRead(pg.parent);
+                    break;
+                }
+            }
+            if (ge.valid && w.gamepadPanel != 0) {
+                panel = w.gamepadPanel;
+                pe = ge;
+                // Open = the panel and every ancestor up to the GameUI shown (own bits only).
+                for (uint64_t a = ge.parent; pe.visible && a != root && PlausibleObject(a);) {
+                    const UiElem ae = m_game.UiRead(a);
+                    if (!ae.valid) break;
+                    pe.visible = ae.visible;
+                    a = ae.parent;
+                }
+                gamepad = true;
+            }
+        }
+        if (gamepad != s.tooltipSource.focus) SetFocusMode(m_game, s.tooltipSource, root, gamepad);
+        if (gamepad != w.gamepad) {
+            w.gamepad = gamepad;
+            GearReaderImpl::DropSlots(*this);
+            w.needDiscovery = true;
+        }
+        if (!pe.valid || (!gamepad && pe.parent != root)) {
             GearReaderImpl::DropSlots(*this);
             s.problem = GearProblem::NoPanel;
             s.panel = 0;
@@ -657,6 +777,11 @@ GearFrame ReadGearFrame(IGame& game, const GearState& state, Vec2 mouse, bool mo
     GearFrame f;
     try {
         if (!state.found || !state.panelOpen) return f;
+        f.tooltip = ReadGameTooltip(game, state.tooltipSource);
+        // with the pad there is no mouse: the slot is the one whose item shows the game's tooltip.
+        const uint64_t focusOwner = state.tooltipSource.focus ? f.tooltip.owner : 0;
+        const bool focus = focusOwner != 0;   // else the mouse, as with keyboard and mouse
+        const uint64_t focusParent = focusOwner != 0 ? game.UiRead(focusOwner).parent : 0;
         // [0] the panel, then the visible slots.
         std::array<uint64_t, kGearSlotCount + 1> addrs{};
         std::array<size_t, kGearSlotCount + 1> slotOf{};
@@ -681,7 +806,11 @@ GearFrame ReadGearFrame(IGame& game, const GearState& state, Vec2 mouse, bool mo
                 f.slotRect[i] = rects[k];
                 f.ok = true;
                 const float area = rects[k].w * rects[k].h;
-                if (mouseValid && rects[k].Contains(mouse) && (f.hovered == kNoGearSlot || area < bestArea)) {
+                const GearSlotState& st = state.slots[i];
+                const bool on = focus ? (st.itemElement == focusOwner || st.element == focusOwner ||
+                                                            st.element == focusParent)
+                                      : mouseValid && rects[k].Contains(mouse);
+                if (on && (f.hovered == kNoGearSlot || area < bestArea)) {
                     f.hovered = static_cast<int>(i);
                     bestArea = area;
                 }
@@ -695,7 +824,6 @@ GearFrame ReadGearFrame(IGame& game, const GearState& state, Vec2 mouse, bool mo
                 if (UsableRect(t)) f.gameTooltip = t;
             }
         }
-        f.tooltip = ReadGameTooltip(game, state.tooltipSource);
     } catch (...) {
         f = GearFrame{};
     }

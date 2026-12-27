@@ -133,6 +133,20 @@ void BuildCard(Card& card, const GemcutAdvice& a, const SkillAdvice& skills, boo
         }
         break;
     }
+    case GemcutCard::MissingSkills: {
+        // an Uncut Skill / Spirit Gem window.
+        card.Caption(I18n::Tr("ov_skills_missing"));
+        if (a.missing.empty()) {
+            card.MarkLine(Mark::Tick, I18n::Tr("gc_all_skills_have"), theme::kGood);
+            break;
+        }
+        for (const int gi : a.missing) {
+            if (gi < 0 || static_cast<size_t>(gi) >= skills.groups.size()) continue;
+            const GroupAdvice& group = skills.groups[static_cast<size_t>(gi)];
+            card.DotLine(theme::GemLabel(group.name), theme::GemColor(group.color));
+        }
+        return;   // no build plan hint: it is about supports
+    }
     case GemcutCard::None:
     default: return;
     }

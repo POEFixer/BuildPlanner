@@ -182,6 +182,7 @@ const char* Name(GemcutCard c) {
     case GemcutCard::Skill: return "skill";
     case GemcutCard::NotInBuild: return "not in the build";
     case GemcutCard::AllGems: return "all gems";
+    case GemcutCard::MissingSkills: return "missing skills";
     }
     return "?";
 }

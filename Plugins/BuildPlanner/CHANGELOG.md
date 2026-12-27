@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- Controller (gamepad) support. The game builds another UI for each input mode, and with a controller the character, the skills, the passive tree, the equipment hints, the Skills window and the Gemcutting window were not read. All of them now work with a controller, and their hints follow the controller's focus as they follow the mouse.
+- New: the Uncut Skill Gem and Uncut Spirit Gem windows list the build's main skills you do not have yet and mark them to cut (keyboard/mouse and controller).
+
 ## 1.0.9
 
 - Path of Exile 2 1.0.1: the current passive tree and gems. Passives of a Stormweaver or a Pathfinder that were shown as "cannot be reached" are planned again.
