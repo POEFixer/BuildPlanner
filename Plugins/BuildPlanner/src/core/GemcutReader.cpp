@@ -5,6 +5,7 @@
 // tools/make_fixture.py (record_gemcut) mirrors these reads: a read added here is missing in the captures
 // until it is added there. What one tick reads, and when: GemcutReader::Tick in the header.
 #include "GemcutReader.h"
+#include "RootLayout.h"
 
 #include <algorithm>
 #include <cmath>
@@ -34,6 +35,12 @@ constexpr int64_t kTabsRetryMs = 500;           // the column's tabs that did no
 constexpr size_t kMaxFailedTiles = 64;          // failed tiles the spot check reads again alone (more: a rebuild)
 constexpr size_t kMaxRejected = 8;              // windows refused for an area (their tiles are no support gems)
 constexpr uint64_t kMaxMemberSpan = 0x200;      // the member block is one read when its span is at most this
+// The controller's window and the skill gem windows (ListTick).
+constexpr const char* kPadWindow = "skill_crafter_window";
+constexpr size_t kMaxPadTiles = 1024;           // the controller's one list: every gem and the tier headers
+constexpr size_t kSkillWindowKids = 8;
+constexpr int64_t kSkillWindowLookMs = 300, kSkillWindowListMs = 2000;
+constexpr int64_t kListSpotMs = 250;
 
 bool StartsWith(const std::string& s, const char* prefix) { return s.rfind(prefix, 0) == 0; }
 
@@ -45,6 +52,9 @@ bool IsSupportId(const std::string& id) {
     const size_t slash = id.rfind('/');
     return id.compare(slash == std::string::npos ? 0 : slash + 1, 7, "Support") == 0;
 }
+
+// A skill or spirit gem's Id ("Metadata/Items/Gems/SkillGemEviscerate").
+bool IsSkillId(const std::string& id) { return id.find("/SkillGem") != std::string::npos; }
 
 // At most `max` bytes of a UTF-8 text, never ending inside a character.
 std::string CapUtf8(const std::string& s, size_t max) {
@@ -117,7 +127,7 @@ bool SameState(const GemcutState& a, const GemcutState& b) {
            a.selectedGemId == b.selectedGemId && a.selectedName == b.selectedName && a.planButtonShown == b.planButtonShown &&
            a.tabsKnown == b.tabsKnown && a.tabsSerial == b.tabsSerial && a.tilesKnown == b.tilesKnown &&
            a.tilesSerial == b.tilesSerial && a.tierRows == b.tierRows && a.tilesTotal == b.tilesTotal &&
-           a.tilesFailed == b.tilesFailed && a.tooltipSource == b.tooltipSource;
+           a.tilesFailed == b.tilesFailed && a.tooltipSource == b.tooltipSource && a.skillGems == b.skillGems;
 }
 
 // A SkillGems row seen since the game was attached: its BaseItemTypes row (confirmed on every later use),
@@ -142,6 +152,14 @@ struct CachedItem {
 // The window's elements the identity check found.
 struct Shape {
     uint64_t combo = 0, button = 0, column = 0, grid = 0;
+    uint64_t list = 0;        // the controller's window: the tile list; a skill gem window: the parent of the tier rows
+    uint64_t planFrame = 0;   // the controller's window: the build plan filter (0 = none)
+};
+
+enum class WindowKind : uint8_t {
+    Support,      // mouse and keyboard, an Uncut Support Gem
+    SkillGems,    // mouse and keyboard, an Uncut Skill or Spirit Gem
+    Controller    // the controller's window, every gem kind
 };
 
 // The members read in one block while the window is open.
@@ -194,6 +212,12 @@ struct GemcutWork {
     TooltipSource tooltipSource;
     bool sourceDue = true;
     int64_t lastSourceMs = 0;
+    WindowKind kind = WindowKind::Support;      // of `window`
+    uint64_t selElement = 0;                    // Controller: the item element of the selected skill
+    uint64_t listEntity = 0;                    // ... and the skill `tiles` were last looked at with
+    bool skillGems = false;                     // `tiles` are skill gems (never of the support window)
+    int64_t lastLookMs = INT64_MIN / 2, lastListMs = INT64_MIN / 2;   // DiscoverSkillWindow
+    std::vector<uint64_t> rootKids, lookAt;     // ... the GameUI's children, and those with the window's child count
 };
 
 struct GemcutReaderImpl {
@@ -238,6 +262,8 @@ struct GemcutReaderImpl {
         w.bySearch = false;
         w.shape = Shape{};
         w.open = w.wasOpen = false;
+        w.kind = WindowKind::Support;
+        w.selElement = 0;
         ClearSelection(w);
     }
 
@@ -260,13 +286,290 @@ struct GemcutReaderImpl {
                 if (PlausibleObject(kids[i]) && !Rejected(w, kids[i]) && Validate(r, kids[i], root, shape)) found = kids[i];
             bySearch = found != 0;
         }
-        if (found == 0) return false;
-        if (found != w.indexWindow) ResetIndex(w);   // another window: its tiles are other elements
-        w.window = found;
+        if (found == 0) return IsGamepadRoot(g, root) && DiscoverPad(r, root);
+        TakeWindow(w, found, shape, WindowKind::Support, bySearch);
+        return true;
+    }
+
+    // ---- the controller's window and the skill gem windows -------------------------------------------
+    // The controller's window is the GameUI child named kPadWindow (made on its first open, then kept). Its [0]
+    // "contents_frame" holds "scollable_frame" (the grid's clip) / [1] the tile list (children "new_option" = a gem,
+    // [+gemcutPadTileSkillGem] its SkillGems row; "tier_page_frame" = a tier header, left out),
+    // "skillgem_socket_frame" / [0] / [0] (the selected skill's icon: one child is an item element whose entity is the
+    // skill gem) and "filter_bar_layout" / "build_planner_frame" (the game's build plan filter). It serves support and
+    // skill gems, shows one skill at a time and has no column of tabs (tabsKnown stays false).
+    static uint64_t ChildNamed(IGame& g, uint64_t el, const char* name) {
+        for (const uint64_t k : g.UiChildren(el))
+            if (g.UiControlName(k) == name) return k;
+        return 0;
+    }
+
+    static std::vector<uint64_t> FirstChildsChildren(IGame& g, uint64_t el) {
+        const std::vector<uint64_t> kids = el != 0 ? g.UiChildren(el) : std::vector<uint64_t>{};
+        return kids.empty() ? kids : g.UiChildren(kids[0]);
+    }
+
+    static bool PadShape(GemcutReader& r, uint64_t win, Shape& out) {
+        IGame& g = r.m_game;
+        out = Shape{};
+        const std::vector<uint64_t> wk = g.UiChildren(win);
+        if (wk.empty() || g.UiControlName(wk[0]) != "contents_frame") return false;
+        const uint64_t scroll = ChildNamed(g, wk[0], "scollable_frame");   // the game's spelling
+        const std::vector<uint64_t> sk = scroll != 0 ? g.UiChildren(scroll) : std::vector<uint64_t>{};
+        if (sk.size() < 2 || g.UiControlName(sk[1]) != "scrollable_frame_contents") return false;
+        out.grid = scroll;
+        out.column = scroll;   // no column: the card is placed by the grid
+        out.list = sk[1];
+        const uint64_t filter = ChildNamed(g, wk[0], "filter_bar_layout");
+        out.planFrame = filter != 0 ? ChildNamed(g, filter, "build_planner_frame") : 0;
+        return true;
+    }
+
+    // Mouse and keyboard: an Uncut Skill Gem and an Uncut Spirit Gem open a window of their own each, a GameUI child
+    // known by its shape: kSkillWindowKids children; [3] / [1] the grid's clip; its [0] / [2] the tier rows; a row's
+    // [2] holds its tiles (the gem at gemcutTileSkillGem, as in the support window), and they are skill gems; [4] the
+    // left column, category tabs here.
+    static bool SkillWindowShape(GemcutReader& r, uint64_t win, Shape& out) {
+        IGame& g = r.m_game;
+        out = Shape{};
+        const std::vector<uint64_t> wk = g.UiChildren(win);
+        if (wk.size() != kSkillWindowKids) return false;
+        const std::vector<uint64_t> a = g.UiChildren(wk[3]);
+        if (a.size() != 2) return false;
+        const std::vector<uint64_t> b = g.UiChildren(a[1]);
+        if (b.size() != 1) return false;
+        const std::vector<uint64_t> c = g.UiChildren(b[0]);
+        if (c.size() != 3) return false;
+        const std::vector<uint64_t> rows = g.UiChildren(c[2]);
+        if (rows.empty() || rows.size() > kMaxTierRows) return false;
+        for (const uint64_t row : rows) {
+            const std::vector<uint64_t> rk = g.UiChildren(row);
+            const std::vector<uint64_t> tiles = rk.size() < 3 ? std::vector<uint64_t>{} : g.UiChildren(rk[2]);
+            if (tiles.empty()) continue;
+            GemTile t;
+            uint64_t gemRow = 0;
+            if (!TileOf(r, tiles[0], r.m_off.gemcutTileSkillGem, t, gemRow) || !IsSkillId(t.gemId)) return false;
+            out.grid = a[1];
+            out.column = wk[4];
+            out.list = c[2];
+            return true;
+        }
+        return false;
+    }
+
+    // bySearch: the support window was not at its slot (diagnostics). The other windows have no slot of ours.
+    static void TakeWindow(GemcutWork& w, uint64_t window, const Shape& shape, WindowKind kind, bool bySearch = false) {
+        if (window != w.indexWindow) ResetIndex(w);   // another window: its tiles are other elements
+        w.window = window;
         w.bySearch = bySearch;
         w.shape = shape;
+        w.kind = kind;
         w.open = w.wasOpen = false;
-        return true;
+        w.selElement = 0;
+    }
+
+    static bool DiscoverPad(GemcutReader& r, uint64_t root) {
+        IGame& g = r.m_game;
+        const std::vector<uint64_t> kids = g.UiChildren(root);
+        for (size_t i = 0; i < kids.size() && i < kMaxRootChildren; ++i) {
+            Shape shape;
+            if (!PlausibleObject(kids[i]) || g.UiControlName(kids[i]) != kPadWindow || !PadShape(r, kids[i], shape)) continue;
+            TakeWindow(Work(r), kids[i], shape, WindowKind::Controller);
+            return true;
+        }
+        return false;
+    }
+
+    // An open skill gem window, looked for every kSkillWindowLookMs while the support window is not open (that one
+    // stays found while it is closed). A look costs the GameUI's child list and one read of each child that has the
+    // window's child count; which ones have is read again when the list changed, or after kSkillWindowListMs.
+    static bool DiscoverSkillWindow(GemcutReader& r, uint64_t root, int64_t now) {
+        IGame& g = r.m_game;
+        GemcutWork& w = Work(r);
+        if (now - w.lastLookMs < kSkillWindowLookMs && now >= w.lastLookMs) return false;
+        w.lastLookMs = now;
+        std::vector<uint64_t> kids = g.UiChildren(root);
+        if (kids != w.rootKids || now - w.lastListMs >= kSkillWindowListMs || now < w.lastListMs) {
+            w.lastListMs = now;
+            w.rootKids = std::move(kids);
+            w.lookAt.clear();
+            for (size_t i = 0; i < w.rootKids.size() && i < kMaxRootChildren; ++i) {
+                const uint64_t k = w.rootKids[i];
+                if (PlausibleObject(k) && g.UiRead(k).childCount == static_cast<int>(kSkillWindowKids)) w.lookAt.push_back(k);
+            }
+        }
+        for (const uint64_t k : w.lookAt) {
+            const UiElem e = g.UiRead(k);
+            Shape shape;
+            if (!e.valid || !e.visible || e.parent != root || !SkillWindowShape(r, k, shape)) continue;
+            TakeWindow(w, k, shape, WindowKind::SkillGems);
+            return true;
+        }
+        return false;
+    }
+
+    // The controller's selected skill: the icon's child whose [+itemElEntity] is a gem entity. Read again on every
+    // tick, from the socket frame on: another skill shows through another child, and the old one keeps its entity, so
+    // a visible child wins over a hidden one.
+    static void PadSelection(GemcutReader& r, int64_t now) {
+        IGame& g = r.m_game;
+        GemcutWork& w = Work(r);
+        ClearSelection(w);
+        w.selectionBad = true;
+        w.selElement = 0;
+        const std::vector<uint64_t> wk = g.UiChildren(w.window);
+        const uint64_t socket = wk.empty() ? 0 : ChildNamed(g, wk[0], "skillgem_socket_frame");
+        const std::vector<uint64_t> icon = FirstChildsChildren(g, socket);
+        uint64_t entity = 0;
+        bool shown = false;
+        for (const uint64_t k : icon.empty() ? icon : g.UiChildren(icon[0])) {
+            const uint64_t e = g.Ptr(k + r.m_off.itemElEntity);
+            if (!PlausibleObject(e)) continue;
+            const UiElem ke = g.UiRead(k);
+            const bool visible = ke.valid && ke.visible;
+            if (w.selElement != 0 && (shown || !visible)) continue;
+            w.selElement = k;
+            entity = e;
+            shown = visible;
+        }
+        if (w.shape.planFrame != 0) {
+            const UiElem pe = g.UiRead(w.shape.planFrame);
+            w.planShown = pe.valid && pe.visible;
+        }
+        if (entity == 0) return;
+        const CachedItem* item = ItemOf(r, entity, now, /*nameWanted*/ true);
+        if (!item || !IsGemPath(item->path)) return;
+        w.selection = GemcutSelection::Skill;
+        w.selectionBad = false;
+        w.entity = entity;
+        w.gemId = item->path;
+        w.name = item->name;
+    }
+
+    // The tile lists of the window: one for the controller, one per tier row else. rows, containers and kids are
+    // parallel, as in GemcutWork.
+    static void TileLists(GemcutReader& r, std::vector<uint64_t>& rows, std::vector<uint64_t>& containers,
+                          std::vector<std::vector<uint64_t>>& kids) {
+        IGame& g = r.m_game;
+        const GemcutWork& w = Work(r);
+        const auto add = [&](uint64_t row, uint64_t container, size_t most) {
+            std::vector<uint64_t> k = g.UiChildren(container);
+            if (k.size() > most) k.resize(most);
+            rows.push_back(row);
+            containers.push_back(container);
+            kids.push_back(std::move(k));
+        };
+        if (w.kind == WindowKind::Controller) return add(w.shape.list, w.shape.list, kMaxPadTiles);
+        for (const uint64_t row : g.UiChildren(w.shape.list)) {
+            if (rows.size() >= kMaxTierRows) break;
+            const std::vector<uint64_t> rk = g.UiChildren(row);
+            if (rk.size() >= 3) add(row, rk[2], kMaxRowTiles);
+        }
+    }
+
+    // The tile index: read again when the lists or a tile's gem changed, looked at every kListSpotMs. The
+    // controller's one list is compared on every tick: the game may fill it anew for the next skill, and the marks of
+    // that skill must not land on the old tiles.
+    static void ListIndex(GemcutReader& r, bool opened, int64_t now) {
+        IGame& g = r.m_game;
+        GemcutWork& w = Work(r);
+        const bool tried = w.indexTried && w.indexWindow == w.window;
+        const bool pad = w.kind == WindowKind::Controller;
+        const bool rest = tried && !opened && now >= w.lastSpotMs && now - w.lastSpotMs < kListSpotMs;
+        if (rest && !pad) return;
+        const uint32_t gemAt = pad ? r.m_off.gemcutPadTileSkillGem : r.m_off.gemcutTileSkillGem;
+        std::vector<uint64_t> rows, containers;
+        std::vector<std::vector<uint64_t>> kids;
+        TileLists(r, rows, containers, kids);
+        const bool sameLists = tried && w.rows == rows && w.rowKids == kids;
+        if (rest && sameLists && w.entity == w.listEntity) return;   // the next skill may refill the same tiles
+        w.listEntity = w.entity;
+        bool same = sameLists && w.tilesKnown;
+        for (size_t i = 0; same && i < w.tiles.size(); ++i) same = g.Ptr(w.tiles[i].element + gemAt) == w.tileGems[i];
+        for (size_t i = 0; same && i < w.failedTiles.size(); ++i) {   // one that reads now belongs into the index
+            GemTile t;
+            uint64_t gemRow = 0;
+            same = !TileOf(r, w.failedTiles[i], gemAt, t, gemRow);
+        }
+        w.lastSpotMs = now;
+        if (same) return;
+        const std::vector<GemTile> before = std::move(w.tiles);
+        const bool beforeKnown = w.tilesKnown;
+        const uint64_t beforeGen = w.tilesGen;
+        ResetIndex(w);
+        w.indexWindow = w.window;
+        w.indexTried = w.indexBuilt = true;
+        w.lastSpotMs = now;
+        size_t supports = 0, skills = 0;
+        for (size_t i = 0; i < rows.size(); ++i) {
+            for (const uint64_t tile : kids[i]) {
+                if (pad && g.UiControlName(tile) != "new_option") continue;
+                ++w.total;
+                GemTile t;
+                uint64_t gemRow = 0;
+                if (!TileOf(r, tile, gemAt, t, gemRow)) {
+                    ++w.failed;
+                    if (w.failedTiles.size() < kMaxFailedTiles) w.failedTiles.push_back(tile);
+                    continue;
+                }
+                supports += IsSupportId(t.gemId) ? 1 : 0;
+                skills += IsSkillId(t.gemId) ? 1 : 0;
+                t.row = rows[i];
+                t.rowIndex = pad ? t.tier : static_cast<int>(i);
+                w.tiles.push_back(std::move(t));
+                w.tileGems.push_back(gemRow);
+            }
+        }
+        w.rows = std::move(rows);
+        w.containers = std::move(containers);
+        w.rowKids = std::move(kids);
+        const bool resolved = w.total > 0 && static_cast<int>(w.tiles.size()) * 2 >= w.total;
+        w.skillGems = resolved && skills * 2 > w.tiles.size();
+        w.tilesKnown = resolved && (w.skillGems || supports * 2 >= w.tiles.size());
+        w.indexProblem = w.tilesKnown ? GemcutProblem::None : GemcutProblem::TilesUnreadable;
+        if (!w.tilesKnown) return;
+        const GemcutState* last = r.m_state.get();
+        if (beforeKnown && SameTiles(before, w.tiles)) w.tilesGen = beforeGen;
+        else if (last && last->tilesKnown && SameTiles(last->tiles, w.tiles)) w.tilesGen = last->tilesSerial;
+        else w.tilesGen = r.m_nextSerial++;
+    }
+
+    // One tick of the controller's window or a skill gem window. `we` = its element, read on this tick.
+    static std::shared_ptr<const GemcutState> ListTick(GemcutReader& r, const WatchTick& t, uint64_t root, const UiElem& we) {
+        IGame& g = r.m_game;
+        GemcutWork& w = Work(r);
+        const bool pad = w.kind == WindowKind::Controller;
+        const bool opened = we.visible && !w.wasOpen;
+        w.open = w.wasOpen = we.visible;
+        Shape shape;
+        // A closed skill gem window is let go: the next one to open may be the other, or the support window.
+        if ((!pad && !we.visible) || (opened && !(pad ? PadShape(r, w.window, shape) : SkillWindowShape(r, w.window, shape)))) {
+            DropWindow(r);
+            r.m_retry.Kick();
+            return Publish(r, Compose(r, true));
+        }
+        if (opened) w.shape = shape;
+        if (!w.open) {
+            ClearSelection(w);
+            return Publish(r, Compose(r, true));
+        }
+        if (w.sourceDue || t.nowMs - w.lastSourceMs >= kTooltipSourceMs || t.nowMs < w.lastSourceMs) {
+            w.tooltipSource = FindTooltipSource(g, r.m_off, root);
+            SetFocusMode(g, w.tooltipSource, root, pad);
+            w.lastSourceMs = t.nowMs;
+            w.sourceDue = false;
+        }
+        if (pad) PadSelection(r, t.nowMs);
+        ListIndex(r, opened, t.nowMs);
+        if (w.skillGems) {
+            // No skill to select: every skill of the build counts (the card lists the missing ones).
+            const bool planShown = w.planShown;
+            ClearSelection(w);
+            w.planShown = planShown;
+            w.selElement = 0;
+            w.selection = GemcutSelection::AllGems;
+        }
+        return Publish(r, Compose(r, true));
     }
 
     static void ClearSelection(GemcutWork& w) {
@@ -381,6 +684,7 @@ struct GemcutReaderImpl {
         w.indexWindow = 0;
         w.indexBuilt = w.indexTried = false;
         w.notSupport = false;
+        w.skillGems = false;
         w.indexProblem = GemcutProblem::None;
         w.nextIndexMs = 0;
         w.lastSpotMs = 0;
@@ -396,14 +700,14 @@ struct GemcutReaderImpl {
         w.tilesGen = 0;
     }
 
-    // One tile: its SkillGems row, then the gem and its tier (from the cache when that row's BaseItemTypes row
-    // is the same). false leaves it out of the index (and out of the cache).
-    static bool TileOf(GemcutReader& r, uint64_t tile, GemTile& out, uint64_t& gemRow) {
+    // One tile: its SkillGems row (at tile + gemAt), then the gem and its tier (from the cache when that row's
+    // BaseItemTypes row is the same). false leaves it out of the index (and out of the cache).
+    static bool TileOf(GemcutReader& r, uint64_t tile, uint32_t gemAt, GemTile& out, uint64_t& gemRow) {
         IGame& g = r.m_game;
         const Offsets& o = r.m_off;
         GemcutWork& w = Work(r);
         if (!PlausibleObject(tile)) return false;
-        gemRow = g.Ptr(tile + o.gemcutTileSkillGem);
+        gemRow = g.Ptr(tile + gemAt);
         if (!PlausiblePtr(gemRow)) return false;
         const uint64_t baseItem = g.Ptr(gemRow + o.skillGemsBaseItem);
         if (!PlausiblePtr(baseItem)) return false;
@@ -484,7 +788,7 @@ struct GemcutReaderImpl {
             for (const uint64_t tile : kids[i]) {
                 GemTile t;
                 uint64_t gemRow = 0;
-                if (!TileOf(r, tile, t, gemRow)) {
+                if (!TileOf(r, tile, r.m_off.gemcutTileSkillGem, t, gemRow)) {
                     if (w.failedTiles.size() < kMaxFailedTiles) w.failedTiles.push_back(tile);
                     continue;
                 }
@@ -533,7 +837,7 @@ struct GemcutReaderImpl {
         for (const uint64_t tile : w.failedTiles) {
             GemTile t;
             uint64_t gemRow = 0;
-            if (TileOf(r, tile, t, gemRow)) return false;   // its gem is cached now: the rebuild is cheap
+            if (TileOf(r, tile, r.m_off.gemcutTileSkillGem, t, gemRow)) return false;   // its gem is cached now: the rebuild is cheap
         }
         return true;
     }
@@ -563,6 +867,8 @@ struct GemcutReaderImpl {
         s.column = w.shape.column;
         s.grid = w.shape.grid;
         s.selectionSlot = w.window != 0 ? w.window + r.m_off.gemcutSelectedItem : 0;
+        if (w.kind != WindowKind::Support) s.selectionSlot = w.selElement != 0 ? w.selElement + r.m_off.itemElEntity : 0;
+        s.skillGems = w.window != 0 && w.skillGems && w.tilesKnown;
         s.tooltipSource = w.tooltipSource;
         if (w.open) {
             s.selection = w.selection;
@@ -629,20 +935,26 @@ struct GemcutReaderImpl {
             w.root = root;
             r.m_retry.Kick();
         }
-        if (w.window == 0) {
+        const bool lookForSkillWindow = !IsGamepadRoot(g, root);
+        if (w.window == 0 && !(lookForSkillWindow && DiscoverSkillWindow(r, root, t.nowMs))) {
             if (!r.m_retry.Due(t.nowMs)) return Publish(r, Compose(r, true));
             if (!Discover(r, root)) {
                 r.m_retry.Failed(t.nowMs);
+                // The controller's window is made on its first open: the player waits for the card then.
+                if (!lookForSkillWindow) r.m_retry.nextAtMs = t.nowMs + RetryTimer::kFastMs;
                 return Publish(r, Compose(r, true));
             }
             r.m_retry.Succeeded();
         }
-        const UiElem we = g.UiRead(w.window);
+        UiElem we = g.UiRead(w.window);
         if (!we.valid || we.parent != root) {
             DropWindow(r);
             r.m_retry.Kick();
             return Publish(r, Compose(r, true));
         }
+        if (w.kind == WindowKind::Support && !we.visible && lookForSkillWindow && DiscoverSkillWindow(r, root, t.nowMs))
+            we = g.UiRead(w.window);
+        if (w.kind != WindowKind::Support) return ListTick(r, t, root, we);
         const bool opened = we.visible && !w.wasOpen;
         w.wasOpen = we.visible;
         w.open = we.visible;
@@ -729,12 +1041,12 @@ GemcutFrame ReadGemcutFrame(IGame& game, const GemcutState& state, const std::ve
     GemcutFrame f;
     try {
         if (!state.found || !state.open || state.selection == GemcutSelection::None || state.window == 0 || state.grid == 0 ||
-            state.selectionSlot == 0)
+            (state.selectionSlot == 0 && !state.skillGems))
             return f;
         const UiElem we = game.UiRead(state.window);
         if (!we.valid || !we.visible) return f;
         uint64_t selected = 0;
-        if (!game.Get(state.selectionSlot, selected) || selected != state.selectedEntity) return f;
+        if (!state.skillGems && (!game.Get(state.selectionSlot, selected) || selected != state.selectedEntity)) return f;
         f.tooltip = ReadGameTooltip(game, state.tooltipSource);
 
         f.tiles.resize(wantedTiles.size());

@@ -133,6 +133,12 @@ void BuildCard(Card& card, const GemcutAdvice& a, const SkillAdvice& skills, boo
         }
         break;
     }
+    case GemcutCard::MissingSkills: {
+        card.Caption(I18n::Tr("ov_skills_missing"));
+        if (a.missing.empty()) card.MarkLine(Mark::Tick, I18n::Tr("gc_no_skill_to_cut"), theme::kGood);
+        for (const GemcutAdvice::Gem& gem : a.missing) card.DotLine(theme::GemLabel(gem.name), theme::GemColor(gem.color));
+        return;   // no build plan hint: it is about supports
+    }
     case GemcutCard::None:
     default: return;
     }

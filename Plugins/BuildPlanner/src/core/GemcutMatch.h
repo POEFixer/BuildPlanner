@@ -33,6 +33,9 @@
 // Only SUPPORT gems are listed (BuildGem::support): an active gem the build keeps in a meta gem's socket
 // (Bone Cage in Cast on Critical) cannot be cut from an Uncut Support Gem, so it is no chip and does not
 // keep a skill from being complete here.
+// An Uncut Skill or Spirit Gem (GemcutState::skillGems): the card MissingSkills, the skill gems the build needs, the
+// character lacks and the window can cut: main skills and those in the socket of a meta gem. A gem without a tile
+// is not listed, nor Feasting Blade, which the character may have unseen; their tiles get Add.
 // Chip order: Add, then OtherTier, then Socketed; Path of Building's order inside each.
 //
 // Tile marks (only while GemcutState::tilesKnown; a tile's gem is GemTile::gemId):
@@ -75,7 +78,8 @@ enum class GemcutCard : uint8_t {
     None = 0,      // nothing to show: no selection, or the build has no skill set to compare
     Skill,         // the selected skill is one of the build: group, chips, complete
     NotInBuild,    // the selected skill is not in the build: name only
-    AllGems        // "All Gems": rows, completeSkills
+    AllGems,       // "All Gems": rows, completeSkills
+    MissingSkills  // an Uncut Skill / Spirit Gem window: the build's skills the character lacks and can cut there
 };
 
 struct GemcutChip {
@@ -113,6 +117,15 @@ struct GemcutAdvice {
     std::vector<GemcutRow> rows;          // PoB order
     int completeSkills = 0;               // skills the character has with every support socketed (no row)
     int missingSkills = 0;                // skills of the build the character does not have (no row)
+
+    // MissingSkills: the skill gems to cut in this window, PoB order, each once; their tiles get Add. A group's main
+    // skill, or a skill in the socket of a meta gem (a curse in Blasphemy).
+    struct Gem {
+        std::string name;
+        Attr color = Attr::None;
+        bool operator==(const Gem&) const = default;
+    };
+    std::vector<Gem> missing;
 
     // Tile marks:
     std::vector<GemcutTileMark> tiles;    // each tile at most once

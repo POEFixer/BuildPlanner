@@ -1,6 +1,6 @@
 # Build Planner
 
-Current version: 1.0.9
+Current version: 1.1.0
 
 Requires POE2Fixer 366 or newer.
 
@@ -88,9 +88,9 @@ item card over the game says it the same way: "You wear this item", or "Same bas
 the item you wear. A ring of the build counts in any ring slot and a charm in any charm slot; the card then
 names the slot ("Worn in another slot").
 
-The equipment hints need the game's mouse and keyboard interface. While you play with a controller nothing is
-drawn over the equipment, and the **Gear** tab says so. The hints of the **Gemcutting** window (below) do not
-work with a controller either.
+With a controller the hints follow its focus: the card belongs to the slot the game has selected. The game makes
+its controller windows when you first open them, so open the inventory, the passive tree or the Skills window once if
+its hints are missing.
 
 ![The build's item shown beside an equipment slot of the inventory](Plugins/BuildPlanner/screenshots/equipment.jpg)
 
@@ -114,6 +114,9 @@ arrow on another tier of one, a tick on one the selected skill has socketed. The
 by the build itself: write the build to the game's Build Planner on the **Builds** tab (see "The game's own Build
 Planner" below), then pick it in the list at the top of the Gemcutting window. The **Display** tab turns these
 hints off.
+
+When you use an **Uncut Skill Gem** or an **Uncut Spirit Gem**, the card lists the skills of the build that you can
+cut in this window and do not have yet, and a plus marks their gems.
 
 The **Build skills** window lists every skill of the build with its support gems, and ticks what your
 character already has. It stays closed until you open it: give it a key on the **Display** tab, or press the

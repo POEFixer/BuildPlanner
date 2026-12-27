@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.1.0
+
+- Controller support. With a controller the game shows other windows, and nothing beyond the import of a build worked there. Now your character and skills are read, and the hints show on the passive tree, the equipment, the Skills window and the Gemcutting window. They follow the controller's focus, and the mouse still works too. If you set "psdSlot" in config/offsets.json as a workaround, delete that file (thanks @ali-ee)
+- New: when you use an Uncut Skill Gem or an Uncut Spirit Gem, a card lists the skills of the build that you can cut there and do not have yet, and their gems are marked in the window. With mouse and keyboard and with a controller (thanks @ali-ee)
+
 ## 1.0.9
 
 - Path of Exile 2 1.0.1: the current passive tree and gems. Passives of a Stormweaver or a Pathfinder that were shown as "cannot be reached" are planned again.

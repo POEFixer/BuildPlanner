@@ -38,6 +38,7 @@ namespace bp {
     /* ---- character passives (docs/OFFSETS.md section 4.2) ---- */                                                           \
     X(psdSlot, 0x310, "character", "UiRootStruct: -> PlayerServerData (PSD)")                                                  \
     X(serverDataSlot, 0x308, "character", "UiRootStruct: -> ServerData (cross-check holder of the PSD)")                       \
+    X(gamepadRootShift, 0x10, "character", "the controller's UiRootStruct: psdSlot and serverDataSlot sit this many bytes later (RootLayout.h)") \
     X(serverDataPsdVector, 0x48, "character", "ServerData: std::vector<PSD*>; [0] must equal the PSD")                         \
     X(treePanelPsdA, 0x510, "character", "tree panel: -> PSD (cross-check holder)")                                            \
     X(treePanelPsdB, 0xC10, "character", "tree panel: -> PSD (cross-check holder)")                                            \
@@ -112,6 +113,7 @@ namespace bp {
     X(supSocketOwnerRow, 0x308, "skills", "support socket element: u32 owner gem's Inventories.dat row")                       \
     X(supSocketOwnerSlot, 0x30C, "skills", "support socket element: u32 owner gem's slot x")                                   \
     X(supSocketIndex, 0x314, "skills", "support socket element: u32 socket index 0..4")                                        \
+    X(padSupSocketIndex, 0x31C, "skills", "controller Skills window, support socket element: u32 socket index 0..4")             \
     /* ---- the support Gemcutting window (section 4.8) ---- */                                                                \
     X(gemcutWindowSlot, 0x7B8, "gemcut", "UiRootStruct: -> support Gemcutting window (shortcut: validated by its combo box; else a search of the root's children)") \
     X(gemcutSelectedItem, 0x348, "gemcut", "Gemcutting window: -> entity of the selected skill gem, 0 = All Gems")              \
@@ -126,6 +128,7 @@ namespace bp {
     X(gemcutTabItem, 0x530, "gemcut", "skill tab: -> its skill gem entity")                                                    \
     X(gemcutRowTiles, 0x318, "gemcut", "tier row: -> element whose children are the gem tiles")                               \
     X(gemcutTileSkillGem, 0x510, "gemcut", "gem tile: -> SkillGems.dat row (unaligned pointer)")                              \
+    X(gemcutPadTileSkillGem, 0x3C0, "gemcut", "controller Gemcutting window, gem tile: -> SkillGems.dat row (unaligned pointer)") \
     X(skillGemsBaseItem, 0x00, "gemcut", "SkillGems row: -> BaseItemTypes row (unaligned pointer)")                            \
     X(baseItemId, 0x00, "gemcut", "BaseItemTypes row: -> UTF-16 Id (a gem's path = Path of Building's gemId)")                \
     X(skillGemsCraftingLevel, 0xB1, "gemcut", "SkillGems row: u32 CraftingLevel (the tier: 1..5 live, 0 outside the tiers)")

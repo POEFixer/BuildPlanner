@@ -11,8 +11,9 @@
 //   RENDER thread    ReadGearFrame: one rect batch over the slot elements, the cursor test, and one
 //                    more rect for the hovered item's tooltip.
 //
-// Discovery: the inventory panel is IGame::InventoryPanelRoot() when that is a child of the GameUI (with a
-// controller it is the GameUI itself: NoPanel); slot elements are the parents of the elements named
+// Discovery: the inventory panel is IGame::InventoryPanelRoot() when that is a child of the GameUI. With a
+// controller that is the GameUI itself, and the panel is the parent of the element named "main_inventory_page"
+// (made on its first open: NoPanel until then). Slot elements are the parents of the elements named
 // "build_planner_indicator" below it (UiFind, depth 3, hidden ones too); each slot element's
 // [+uiInventoryPtr] is its InventoryStruct and [+uiSlotCell] its (col, row, w, h) inside that inventory;
 // the inventory's [+invDatRow] with the cell gives the GearSlot: GearSlotFromDatRow(row, col, cellRow,
@@ -72,12 +73,19 @@ struct TooltipSource {
     uint64_t manager = 0;
     uint32_t hovered = 0, owner = 0, mouseX = 0, mouseY = 0;   // Offsets::mgrHovered, mgrTooltipOwner, mgrMouseX / Y
     uint32_t tooltips = 0, stride = 0;                         // Offsets::uiElemTooltips, uiTooltipStride
+    // The controller UI: the tooltip owner follows the controller's focus (and the mouse), and the game draws the
+    // tooltip in its popup layer, not as the owner's child. So the owner is trusted wherever the mouse is, and the
+    // rect comes from `popup`.
+    bool focus = false;
+    uint64_t popup = 0;           // the controller GameUI's "popup_manager" (0 = not found)
     bool operator==(const TooltipSource&) const = default;
 };
 
 // WATCHER thread: the UI manager of the panel root `gameUiRoot` (3 reads). manager == 0 when the
 // root, the manager pointer or its root check fails.
 TooltipSource FindTooltipSource(IGame& game, const Offsets& offsets, uint64_t gameUiRoot);
+// WATCHER thread: marks `s` as the controller UI's (gamepad) and finds its popup layer below `gameUiRoot`.
+void SetFocusMode(IGame& game, TooltipSource& s, uint64_t gameUiRoot, bool gamepad);
 
 // The tooltip the game shows now.
 struct GameTooltip {
@@ -108,7 +116,7 @@ GameTooltip ReadTooltipOf(IGame& game, const TooltipSource& source, uint64_t own
 enum class GearProblem : uint8_t {
     None = 0,
     NotInGame,
-    NoPanel,         // the inventory panel is unreadable or no child of the GameUI (the controller UI has none)
+    NoPanel,         // the inventory panel is unreadable, no child of the GameUI, or not made yet (controller)
     NoSlots,         // fewer than kMinGearSlots slot elements bind to equipment inventories (a patch
                      // moved an offset?)
     ReadFailed

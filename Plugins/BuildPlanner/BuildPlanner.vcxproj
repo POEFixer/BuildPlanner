@@ -178,6 +178,7 @@
     <ClInclude Include="src\core\SkillMatch.h" />
     <ClInclude Include="src\core\SkillsReader.h" />
     <ClInclude Include="src\core\TreeData.h" />
+    <ClInclude Include="src\core\RootLayout.h" />
     <ClInclude Include="src\core\TreeReader.h" />
     <ClInclude Include="src\core\Types.h" />
     <ClInclude Include="src\host\App.h" />

@@ -16,6 +16,7 @@
 #include <unordered_map>
 
 #include "GearReader.h"   // ReadInventoryItems
+#include "RootLayout.h"
 
 namespace bp {
 namespace {
@@ -39,6 +40,12 @@ constexpr size_t kMaxExtraRows = 8;
 constexpr int kGrantedStrikes = 3;   // consecutive failed reads of one item's granted skills before they are dropped
 constexpr uint32_t kMaxDatRow = 4096;
 constexpr int64_t kTooltipSourceMs = 2000;
+// The controller's Skills window: a list named kPadList of rows of kPadRowChildren children (GamepadBlocks).
+constexpr const char* kPadList = "entries_layout";
+constexpr int kPadFindDepth = 8;
+constexpr int kPadRowChildren = 11;
+constexpr size_t kPadSocketFrame = 2, kPadTitle = 5, kPadSupports = 9;   // row children
+constexpr size_t kPadMaxVisits = 6000;
 
 bool StartsWith(const std::string& s, const char* prefix) { return s.rfind(prefix, 0) == 0; }
 
@@ -149,6 +156,8 @@ struct RawBlock {
     bool idRead = false;          // the big socket's row and slot were read
     bool idsOk = false;           // ... and every shown socket names this block, in order, without gaps
     uint32_t row = 0, slot = 0;
+    bool pad = false;             // a row of the controller's window: known by `entity`, not by row and slot
+    uint64_t entity = 0;          // ... its gem's entity
     std::string name;
     bool operator==(const RawBlock&) const = default;
 };
@@ -200,6 +209,8 @@ struct SkillsWork {
     // The panel.
     uint64_t panel = 0, view = 0, list = 0;
     bool panelBuilt = false, panelOpen = false;
+    bool gamepad = false;                                   // the panel is the controller's Skills window
+    bool padRoot = false;                                   // the GameUI is the controller's
     std::vector<uint64_t> listKids;
     std::vector<RawBlock> blocks;                           // written by SetBlocks only
     uint64_t blocksGen = 1;                                 // moves when `blocks` changes
@@ -238,7 +249,7 @@ struct SkillsReaderImpl {
         IGame& g = r.m_game;
         const Offsets& o = r.m_off;
         rows.clear();
-        const uint64_t psd = g.Ptr(root + o.psdSlot);
+        const uint64_t psd = FindPsd(g, o, root);
         if (!PlausibleObject(psd)) return false;
         const uint32_t stride = o.psdInventoryStride;
         if (stride < 16 || stride > 256 || o.psdInventoryPtr > stride - 8) return false;
@@ -627,6 +638,7 @@ struct SkillsReaderImpl {
         SkillsWork& w = Work(r);
         w.panel = w.view = w.list = 0;
         w.panelBuilt = w.panelOpen = false;
+        w.gamepad = false;
         w.listKids.clear();
         SetBlocks(w, {});
         r.m_wasOpen = false;
@@ -645,14 +657,120 @@ struct SkillsReaderImpl {
             for (size_t i = 0; i < kids.size() && i < kMaxRootChildren && found == 0; ++i)
                 if (PlausibleObject(kids[i]) && ValidatePanel(r, kids[i], true, shape)) found = kids[i];
         }
-        if (found == 0) return false;
+        if (found == 0) return IsGamepadRoot(g, root) && DiscoverGamepad(r, root);
         w.panel = found;
         w.view = shape.view;
         w.list = shape.list;
         w.panelBuilt = shape.built;
+        w.gamepad = false;
         return true;
     }
 
+    // ---- the controller's Skills window ----
+    // The rows of its list are named SkillGemEntry / AscendancyEntry / DefaultAttackEntry; the list's parent is the
+    // scroll view (the clip), that one's parent the window.
+    static bool PadRow(SkillsReader& r, uint64_t el) {
+        const std::string n = r.m_game.UiControlName(el);
+        return n == "SkillGemEntry" || n == "AscendancyEntry" || n == "DefaultAttackEntry";
+    }
+
+    static bool DiscoverGamepad(SkillsReader& r, uint64_t root) {
+        IGame& g = r.m_game;
+        SkillsWork& w = Work(r);
+        // Our own breadth-first walk: the host's search stops at 4000 elements, before this list. Only through
+        // elements that are shown: the window matters while it is open, and every element above an open one is
+        // shown, so the hidden windows (nearly all of the GameUI) cost one read each.
+        std::vector<uint64_t> lists;
+        {
+            std::vector<std::pair<uint64_t, int>> q;
+            for (const uint64_t k : g.UiChildren(root)) q.emplace_back(k, 1);
+            for (size_t qi = 0; qi < q.size() && qi < kPadMaxVisits && lists.size() < 4; ++qi) {
+                const auto [el, depth] = q[qi];
+                const UiElem e = g.UiRead(el);
+                if (!e.valid || !e.visible || e.childCount < 1 || e.childCount > 64) continue;
+                if (g.UiControlName(el) == kPadList) {
+                    lists.push_back(el);
+                    continue;
+                }
+                if (depth >= kPadFindDepth) continue;
+                for (const uint64_t k : g.UiChildren(el))
+                    if (PlausibleObject(k)) q.emplace_back(k, depth + 1);
+            }
+        }
+        for (const uint64_t list : lists) {
+            const std::vector<uint64_t> kids = g.UiChildren(list);
+            if (kids.empty() || kids.size() > kMaxListChildren) continue;
+            int rows = 0;
+            for (size_t i = 0; i < kids.size() && i < 8; ++i)
+                if (g.UiRead(kids[i]).childCount == kPadRowChildren && PadRow(r, kids[i])) ++rows;
+            if (rows == 0) continue;
+            const UiElem le = g.UiRead(list);
+            const UiElem ve = le.valid ? g.UiRead(le.parent) : UiElem{};
+            if (!ve.valid || !PlausibleObject(ve.parent)) continue;
+            w.panel = ve.parent;
+            w.view = le.parent;
+            w.list = list;
+            w.panelBuilt = true;
+            w.gamepad = true;
+            return true;
+        }
+        return false;
+    }
+
+    // A gem row: [2] socket frame / [0] inventory view (the gem inventory) / [0] the gem's item element, whose
+    // entity names the skill (CharGem::entity); [5] the title ([3] the name); [9] the support sockets in order (each
+    // [+padSupSocketIndex] == its index). Default attack rows hold no gem and are left out. Which sockets are filled
+    // comes from the character data (Match): the row shows no state the reader knows.
+    static uint64_t PadEntity(SkillsReader& r, uint64_t row) {
+        IGame& g = r.m_game;
+        const std::vector<uint64_t> rk = g.UiChildren(row);
+        if (rk.size() != static_cast<size_t>(kPadRowChildren)) return 0;
+        const std::vector<uint64_t> frame = g.UiChildren(rk[kPadSocketFrame]);
+        if (frame.empty()) return 0;
+        const std::vector<uint64_t> view = g.UiChildren(frame[0]);
+        if (view.empty()) return 0;
+        const uint64_t ent = g.Ptr(view[0] + r.m_off.itemElEntity);
+        return PlausibleObject(ent) ? ent : 0;
+    }
+
+    static void GamepadBlocks(SkillsReader& r, const std::vector<uint64_t>& kids, int64_t now) {
+        IGame& g = r.m_game;
+        SkillsWork& w = Work(r);
+        std::vector<RawBlock> blocks;
+        for (size_t i = 0; i < kids.size() && i < kMaxListChildren; ++i) {
+            const UiElem be = g.UiRead(kids[i]);
+            if (!be.valid || !be.visible || be.childCount != kPadRowChildren) continue;
+            const std::string kind = g.UiControlName(kids[i]);
+            if (kind != "SkillGemEntry" && kind != "AscendancyEntry") continue;
+            const std::vector<uint64_t> rk = g.UiChildren(kids[i]);
+            if (rk.size() != static_cast<size_t>(kPadRowChildren)) continue;
+            RawBlock b;
+            b.pad = true;
+            b.element = kids[i];
+            b.big = rk[kPadSocketFrame];
+            b.entity = PadEntity(r, kids[i]);
+            const std::vector<uint64_t> title = g.UiChildren(rk[kPadTitle]);
+            if (title.size() > 3) b.name = CapUtf8(g.UiText(title[3]), kMaxNameBytes);
+            bool ok = b.entity != 0, gap = false;
+            const std::vector<uint64_t> socks = g.UiChildren(rk[kPadSupports]);
+            for (size_t k = 0; k < socks.size() && k < static_cast<size_t>(kMaxSupportSockets); ++k) {
+                const UiElem se = g.UiRead(socks[k]);
+                if (!se.valid || !se.visible) {
+                    gap = true;
+                    continue;
+                }
+                uint32_t index = 0;
+                if (gap || !g.Get(socks[k] + r.m_off.padSupSocketIndex, index) || index != k) ok = false;
+                b.sockets[k] = socks[k];
+                ++b.shown;
+            }
+            b.idsOk = ok;
+            blocks.push_back(std::move(b));
+        }
+        SetBlocks(w, std::move(blocks));
+        w.listKids = kids;
+        r.m_lastBlocksMs = now;
+    }
 
     static void FullBlocks(SkillsReader& r, const std::vector<uint64_t>& kids, int64_t now) {
         IGame& g = r.m_game;
@@ -714,6 +832,11 @@ struct SkillsReaderImpl {
     static bool IdentityMoved(SkillsReader& r, const std::vector<uint64_t>& kids) {
         SkillsWork& w = Work(r);
         if (kids != w.listKids) return true;
+        if (w.gamepad) {
+            for (const RawBlock& b : w.blocks)
+                if (PadEntity(r, b.element) != b.entity) return true;
+            return false;
+        }
         for (const RawBlock& b : w.blocks) {
             if (!b.idRead) continue;
             uint32_t id[2] = {};
@@ -730,6 +853,8 @@ struct SkillsReaderImpl {
             if (!r.m_retry.Due(now)) return;
             if (!DiscoverPanel(r, root)) {
                 r.m_retry.Failed(now);
+                // The controller's window is found once it is open: the player waits for the marks then.
+                if (IsGamepadRoot(g, root)) r.m_retry.nextAtMs = now + RetryTimer::kFastMs;
                 return;
             }
             r.m_retry.Succeeded();
@@ -740,10 +865,26 @@ struct SkillsReaderImpl {
             r.m_retry.Kick();
             return;
         }
-        const bool opened = pe.visible && !r.m_wasOpen;
-        r.m_wasOpen = pe.visible;
-        w.panelOpen = pe.visible;
-        if (opened || (pe.visible && !w.panelBuilt)) {
+        bool visible = pe.visible;
+        if (w.gamepad) {
+            const RootPath path = PathToRoot(g, w.panel, root);
+            if (!path.reached) {   // the game made its window again: this one is gone, although it still reads
+                DropPanel(r);
+                r.m_retry.Kick();
+                return;
+            }
+            visible = path.shown;
+            // Closed: another one may be the player's (GearReader.cpp GamepadPanel). DiscoverGamepad finds only what is
+            // shown.
+            if (!visible && r.m_retry.Due(now)) {
+                r.m_retry.nextAtMs = now + RetryTimer::kSlowMs;
+                visible = DiscoverGamepad(r, root);
+            }
+        }
+        const bool opened = visible && !r.m_wasOpen;
+        r.m_wasOpen = visible;
+        w.panelOpen = visible;
+        if (!w.gamepad && (opened || (pe.visible && !w.panelBuilt))) {
             // Built on its first open (and then kept): check the shape again.
             PanelShape shape;
             if (!ValidatePanel(r, w.panel, false, shape)) {
@@ -761,7 +902,10 @@ struct SkillsReaderImpl {
             return;
         }
         const std::vector<uint64_t> kids = g.UiChildren(w.list);
-        if (opened || now - r.m_lastBlocksMs >= kBlocksMs || IdentityMoved(r, kids)) FullBlocks(r, kids, now);
+        if (opened || now - r.m_lastBlocksMs >= kBlocksMs || IdentityMoved(r, kids)) {
+            if (w.gamepad) GamepadBlocks(r, kids, now);
+            else FullBlocks(r, kids, now);
+        }
     }
 
     static SkillBlockUi Match(const RawBlock& b, const std::vector<CharSkill>& skills) {
@@ -773,7 +917,14 @@ struct SkillsReaderImpl {
         u.filled = b.filled;
         u.name = b.name;
         int found = -1, candidates = 0;
-        if (b.idRead) {
+        if (b.pad) {
+            for (size_t i = 0; i < skills.size() && found < 0; ++i)
+                if (b.entity != 0 && skills[i].gem.entity == b.entity) found = static_cast<int>(i);
+            if (found >= 0) {
+                const std::vector<CharGem>& have = skills[static_cast<size_t>(found)].supports;
+                for (size_t k = 0; k < have.size() && k < u.filled.size(); ++k) u.filled[k] = have[k].present;
+            }
+        } else if (b.idRead) {
             for (size_t i = 0; i < skills.size(); ++i) {
                 if (skills[i].datRow != static_cast<int>(b.row) || skills[i].slotX != static_cast<int>(b.slot)) continue;
                 ++candidates;
@@ -786,11 +937,13 @@ struct SkillsReaderImpl {
             for (size_t i = 0; i < skills.size() && found < 0; ++i)
                 if (NameMatches(b.name, skills[i].gem.name)) found = static_cast<int>(i);
         u.skill = found;
-        if (found >= 0 && b.idsOk) {
+        // A controller row whose skill was found by its name alone has no socket marks.
+        const bool sameGem = found >= 0 && (!b.pad || skills[static_cast<size_t>(found)].gem.entity == b.entity);
+        if (sameGem && b.idsOk) {
             const CharSkill& s = skills[static_cast<size_t>(found)];
             bool agree = s.socketCount == b.shown && s.supports.size() == static_cast<size_t>(s.socketCount);
             for (int k = 0; agree && k < b.shown; ++k)
-                agree = b.filled[static_cast<size_t>(k)] == s.supports[static_cast<size_t>(k)].present;
+                agree = u.filled[static_cast<size_t>(k)] == s.supports[static_cast<size_t>(k)].present;
             u.socketsAgree = agree;
         }
         return u;
@@ -807,7 +960,8 @@ struct SkillsReaderImpl {
         k.panelOpen = w.panelOpen;
         if (!w.rootOk) k.problem = SkillsProblem::NoPlayerData;
         else if (!w.skillsKnown) k.problem = w.skillsProblem;
-        else k.problem = w.panel != 0 ? SkillsProblem::None : SkillsProblem::NoPanel;
+        // The controller's window is not looked for while it is closed: not found is no problem then.
+        else k.problem = w.panel != 0 || w.padRoot ? SkillsProblem::None : SkillsProblem::NoPanel;
         k.tooltipSource = w.tooltipSource;
         return k;
     }
@@ -904,6 +1058,7 @@ std::shared_ptr<const SkillsState> SkillsReader::Tick(const WatchTick& t) {
         }
         const uint64_t root = m_game.GameUiRoot();
         w.rootOk = PlausibleObject(root);
+        w.padRoot = IsGamepadRoot(m_game, root);
         if (root != w.root) {
             // Another GameUI (a switch between mouse and controller builds a new one): the old panel is gone,
             // although its memory may still read. The rows and items hang off the character's data: kept.
@@ -914,6 +1069,7 @@ std::shared_ptr<const SkillsState> SkillsReader::Tick(const WatchTick& t) {
         }
         if (w.sourceDue || t.nowMs - w.lastSourceMs >= kTooltipSourceMs || t.nowMs < w.lastSourceMs) {
             w.tooltipSource = FindTooltipSource(m_game, m_off, root);
+            SetFocusMode(m_game, w.tooltipSource, root, w.gamepad);
             w.lastSourceMs = t.nowMs;
             w.sourceDue = false;
         }
@@ -924,6 +1080,7 @@ std::shared_ptr<const SkillsState> SkillsReader::Tick(const WatchTick& t) {
             return SkillsReaderImpl::PublishWork(*this);
         }
         SkillsReaderImpl::UpdatePanel(*this, root, t.nowMs);
+        if (w.gamepad != w.tooltipSource.focus) SetFocusMode(m_game, w.tooltipSource, root, w.gamepad);
         if (SkillsReaderImpl::SkillsDue(*this, t.nowMs)) SkillsReaderImpl::ReadSkills(*this, root, t.nowMs);
         return SkillsReaderImpl::PublishWork(*this);
     } catch (...) {

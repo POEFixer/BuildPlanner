@@ -62,18 +62,21 @@ struct Tiles {
     void Mark(size_t i, GemcutMark m) {
         if (i < mark.size() && Rank(m) > Rank(mark[i])) mark[i] = m;
     }
-    // `m` on the tile of the gem itself; with `otherTiers` OtherTier on every tile of another tier of it.
-    void MarkGem(const BuildGem& g, GemcutMark m, bool otherTiers) {
-        if (mark.empty()) return;
+    // `m` on the tile of the gem itself; with `otherTiers` OtherTier on every tile of another tier of it. Returns
+    // whether the gem has a tile.
+    bool MarkGem(const BuildGem& g, GemcutMark m, bool otherTiers) {
+        if (mark.empty()) return false;
         const std::string key = BuildGemKey(g, gems);
-        if (!key.empty())
-            if (const auto it = byGem.find(key); it != byGem.end())
-                for (const int i : it->second) Mark(static_cast<size_t>(i), m);
-        if (!otherTiers) return;
+        const auto it = key.empty() ? byGem.end() : byGem.find(key);
+        const bool has = it != byGem.end();
+        if (has)
+            for (const int i : it->second) Mark(static_cast<size_t>(i), m);
+        if (!otherTiers) return has;
         const GemInfo* want = BuildGemInfo(g, gems);
-        if (!want || want->tier <= 0) return;
+        if (!want || want->tier <= 0) return has;
         for (size_t i = 0; i < info.size(); ++i)
             if (info[i] && info[i] != want && SameGemOtherTier(*want, *info[i])) Mark(i, GemcutMark::OtherTier);
+        return has;
     }
     void Collect(GemcutAdvice& a) const {
         for (const GemcutMark m : {GemcutMark::Add, GemcutMark::Socketed, GemcutMark::OtherTier})
@@ -89,6 +92,10 @@ void SortChips(std::vector<GemcutChip>& chips) {
     const auto order = [](GemcutMark m) { return m == GemcutMark::Add ? 0 : m == GemcutMark::OtherTier ? 1 : 2; };
     std::stable_sort(chips.begin(), chips.end(), [&](const GemcutChip& x, const GemcutChip& y) { return order(x.mark) < order(y.mark); });
 }
+
+// A skill the character may have although SkillsReader does not see it (GemcutReader.h): never called missing.
+// The others of its kind (default attacks, Parry, Raise Shield) are no gems to cut.
+bool UnreadSkill(const std::string& gemId) { return NormalizeGemId(gemId) == NormalizeGemId("Metadata/Items/Gems/SkillGemBloodHarvestReservation"); }
 
 const BuildGem* GemOf(const BuildSkillSet& set, const GroupAdvice& ga, int gem) {
     if (ga.group < 0 || static_cast<size_t>(ga.group) >= set.groups.size()) return nullptr;
@@ -155,6 +162,38 @@ GemcutAdvice MatchGemcut(const BuildData& build, const SkillAdvice& advice, cons
         if (advice.skillSet < 0 || static_cast<size_t>(advice.skillSet) >= build.skillSets.size()) return a;
         const BuildSkillSet& set = build.skillSets[static_cast<size_t>(advice.skillSet)];
         Tiles tiles(state, gems);
+        if (state.skillGems) {
+            // An Uncut Skill or Spirit Gem: the skill gems of the build the character lacks and this window can cut. What
+            // has no tile here is no gem to cut (a weapon's default attack), or one of the other window.
+            if (!advice.charKnown || !state.tilesKnown) return a;
+            a.card = GemcutCard::MissingSkills;
+            const auto need = [&](const BuildGem* g, const std::string& name, Attr color) {
+                if (!g || g->support || UnreadSkill(g->gemId) || !tiles.MarkGem(*g, GemcutMark::Add, false)) return;
+                const GemcutAdvice::Gem gem{name, color};
+                if (std::find(a.missing.begin(), a.missing.end(), gem) == a.missing.end()) a.missing.push_back(gem);
+            };
+            // A gem for a meta gem's socket the character has already, worn as a skill of its own that is no group's: it
+            // is to be moved, not cut. Each such skill stands for one gem.
+            std::vector<uint8_t> used(skills ? skills->skills.size() : 0, 0);
+            const auto worn = [&](const BuildGem* g) {
+                for (size_t i = 0; g && i < used.size() && i < advice.charSkills.size(); ++i)
+                    if (!used[i] && advice.charSkills[i].group < 0 && !skills->skills[i].itemGranted && SameGem(*g, skills->skills[i].gem)) {
+                        used[i] = 1;
+                        return true;
+                    }
+                return false;
+            };
+            for (const GroupAdvice& ga : advice.groups) {
+                if (ga.granted) continue;
+                if (ga.have != Have::Yes) need(GemOf(set, ga, ga.mainGem), ga.name, ga.color);
+                for (const SupportAdvice& sup : ga.supports) {
+                    const BuildGem* g = GemOf(set, ga, sup.gem);
+                    if (g && !g->support && sup.have != Have::Yes && !worn(g)) need(g, sup.name, sup.color);
+                }
+            }
+            tiles.Collect(a);
+            return a;
+        }
         const TabPairs pairs(set, advice, skills, gems, state);
 
         if (state.selection == GemcutSelection::AllGems) {

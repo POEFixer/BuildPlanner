@@ -18,6 +18,7 @@
 //   - Class without ascendancy nodes: the player path's class unless the class start with an
 //     allocated neighbour belongs to another class (then unknown: the planner takes the build's).
 #include "CharReader.h"
+#include "RootLayout.h"
 
 #include <algorithm>
 #include <cstring>
@@ -543,8 +544,11 @@ struct CharReaderImpl {
         IGame& g = r.m_game;
         const Offsets& o = r.m_off;
         std::vector<uint64_t> holders;
-        const uint64_t sd = g.Ptr(root + o.serverDataSlot);
-        if (PlausibleObject(sd)) {
+        std::vector<uint32_t> sdSlots{o.serverDataSlot};
+        if (IsGamepadRoot(g, root)) sdSlots.push_back(o.serverDataSlot + o.gamepadRootShift);
+        for (const uint32_t slot : sdSlots) {
+            const uint64_t sd = g.Ptr(root + slot);
+            if (!PlausibleObject(sd)) continue;
             uint64_t v[3] = {};
             if (g.Read(sd + o.serverDataPsdVector, v, sizeof(v)) && VectorCount(v[0], v[1], v[2], 8, kMaxPsdVector) > 0)
                 holders.push_back(g.Ptr(v[0]));
@@ -671,11 +675,17 @@ struct CharReaderImpl {
     static bool Probe(CharReader& r, uint64_t root, const TreeTable* table, Attempt& best) {
         const Offsets& o = r.m_off;
         std::vector<uint32_t> psdSlots{o.psdSlot};
+        // The controller's root has a slot of its own. What it holds passed the checks of a PSD, so it is trusted like
+        // the configured slot (a character with no passive reads too) and not judged like a scanned one.
+        uint32_t padSlot = 0;
+        if (IsGamepadRoot(r.m_game, root) && LooksLikePsd(r.m_game, o, r.m_game.Ptr(root + o.psdSlot + o.gamepadRootShift)))
+            psdSlots.push_back(padSlot = o.psdSlot + o.gamepadRootShift);
         for (const uint32_t s : ScanPsdSlots(r, root, table))
             if (std::find(psdSlots.begin(), psdSlots.end(), s) == psdSlots.end()) psdSlots.push_back(s);
         for (const uint32_t psdSlot : psdSlots) {
             const bool psdScanned = psdSlot != o.psdSlot;
-            Attempt a = ReadAt(r, root, psdSlot, o.passiveObjSlot, 0, psdScanned, true);
+            const bool trusted = !psdScanned || psdSlot == padSlot;
+            Attempt a = ReadAt(r, root, psdSlot, o.passiveObjSlot, 0, !trusted, true);
             if (a.problem == CharProblem::None) {
                 Adopt(r, psdSlot, 0, 0, a, psdScanned, false);
                 best = std::move(a);
@@ -708,15 +718,15 @@ struct CharReaderImpl {
                     continue;
                 }
                 // No list anywhere: a character with no passive, whose block may have moved too.
-                if (psdScanned || objScanned) continue;
+                if (!trusted || objScanned) continue;
                 Attempt c;
                 if (ScanEmptyList(r, root, psdSlot, objSlot, b, shift, c)) {
-                    Adopt(r, psdSlot, objSlot, shift, c, false, true);
+                    Adopt(r, psdSlot, objSlot, shift, c, psdScanned, true);
                     best = std::move(c);
                     return true;
                 }
             }
-            if (psdSlot == o.psdSlot) best = std::move(a);
+            if (psdSlot == (padSlot != 0 ? padSlot : o.psdSlot)) best = std::move(a);
         }
         return false;
     }

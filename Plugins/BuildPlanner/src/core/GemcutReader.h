@@ -1,5 +1,5 @@
 #pragma once
-// BuildPlanner - the support Gemcutting window (reader)
+// BuildPlanner - the Gemcutting windows (reader)
 // GemcutReader.h - the game's window for cutting a support gem (an Uncut Support Gem used): whether it is
 // open, which skill its left column has selected (or "All Gems"), whether the game's own "Show Build
 // Plan" button shows, every gem tile of its grid with the gem and tier it stands for, and per frame
@@ -16,8 +16,10 @@
 // The window: the mouse GameUI (IGame::GameUiRoot) builds three gem cutting windows once, hidden, as
 // fixed members: skill gems, SUPPORT gems ([GameUiRoot + gemcutWindowSlot]) and spirit gems. Opening one
 // sets its visible bit; closing clears it and the object stays with stale members, so nothing but its
-// visible bit is read while it is closed. The controller UI has no such windows: there the reader finds
-// nothing (NoWindow).
+// visible bit is read while it is closed.
+// Two more windows are read, in less detail (no members, no tabs; GemcutReader.cpp "the controller's window and the
+// skill gem windows"): while the support window is not open, an open skill or spirit gem window, looked for every
+// 300 ms and let go when it closes (skillGems); and on the controller's GameUI its one window for every uncut gem.
 // Identity (fail closed): the window is a direct child of the GameUI, [W + gemcutPlanCombo] is an element
 // named "BuildPlannerComboBox" (control name, locale-free) whose parent is [W + gemcutPlanButton], and that
 // button's parents reach W within 4 steps. The skill and spirit gem windows build such a combo box too,
@@ -74,7 +76,8 @@ namespace bp {
 enum class GemcutProblem : uint8_t {
     None = 0,
     NotInGame,
-    NoWindow,            // no GameUI child passes the identity check (slot and search failed; controller UI)
+    NoWindow,            // no GameUI child passes the identity check (slot and search failed; with a controller the
+                         // game makes the window on its first open)
     MembersUnreadable,   // open, but the window's members did not read this tick (no card, no marks)
     SelectionUnknown,    // open, but the selection does not validate (no card, no marks)
     NoTileRows,          // open, the tier rows vector or one of its rows fails its checks (no marks)
@@ -115,7 +118,8 @@ struct GemcutState {
     uint64_t window = 0;
     uint64_t column = 0;                    // background of the left skill column ([W + gemcutColumn])
     uint64_t grid = 0;                      // scroll area of the gem grid ([W + gemcutGridScroll]): the clip of tile marks
-    uint64_t selectionSlot = 0;             // W + gemcutSelectedItem: what ReadGemcutFrame re-reads
+    uint64_t selectionSlot = 0;             // what ReadGemcutFrame re-reads: W + gemcutSelectedItem, or the entity field
+                                            // of the controller window's item element (0 = skillGems: nothing to select)
 
     // The selection (None unless open).
     GemcutSelection selection = GemcutSelection::None;
@@ -123,6 +127,8 @@ struct GemcutState {
     uint64_t selectedTab = 0;               // the selected tab element (diagnostics)
     std::string selectedGemId;              // Skill: ItemRead(entity).path = PoB gemId
     std::string selectedName;               // Skill: ItemRead(entity).baseName (localized, at most kMaxNameBytes)
+    bool skillGems = false;                 // an Uncut Skill or Spirit Gem was used: the tiles are skill gems, the
+                                            // selection is AllGems and the entity 0
     bool planButtonShown = false;           // open: the game's "Show Build Plan" button is visible (the game's
                                             // own Build Planner has a plan loaded and filters the window by it)
 
@@ -155,7 +161,8 @@ public:
     // One watcher tick. Out of game nothing is read. In game:
     //   - discovery when the window is not known and the RetryTimer allows (slot, then the search);
     //   - every tick ONE element read of the window (valid, parent == GameUI, visible bit): while it is
-    //     closed that is all;
+    //     closed that is all, but for the look for a skill gem window (mouse and keyboard): every 300 ms the
+    //     GameUI's child list and one element read per child of that window's child count, every 2 s one per child;
     //   - on the tick it opens, the identity again (4 pointer reads, 1 control name, up to 6 element reads);
     //   - every tick while it is open: one raw read of its members in one block (from the rows vector
     //     header to the plan button: selection, tabs, All Gems tab, combo box), the tab's entity

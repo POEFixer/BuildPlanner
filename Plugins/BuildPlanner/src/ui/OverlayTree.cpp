@@ -614,7 +614,8 @@ void DrawTree(App& app) {
     const Rect guess = table.tooltipSource.manager == 0 ? GuessGameTip(f) : Rect{};
     keepOff.Add(guess);
     tipRects.Add(guess);
-    const uint64_t tipOwner = pose.tooltip.ok ? pose.tooltip.owner : 0;   // the passive the game's tooltip belongs to
+    // The passive the game's tooltip belongs to. With a controller it is known even when the card's rect is not.
+    const uint64_t tipOwner = pose.tooltip.ok || table.tooltipSource.focus ? pose.tooltip.owner : 0;
 
     // Project every node that has a state once: lines need both ends, ringed or not.
     g_proj.assign(n, Proj{});
@@ -724,7 +725,16 @@ void DrawTree(App& app) {
 
     // The ring under the cursor: the overlay takes no input, so the test is ours.
     const Ring* hovered = nullptr;
-    if (s.showTreeTooltip && f.mouseValid) {
+    if (s.showTreeTooltip && table.tooltipSource.focus && tipOwner != 0) {
+        // With a controller: the ring of the passive whose game tooltip shows (it follows the controller's focus).
+        for (const Ring& d : g_rings) {
+            const TreeNodeUi* ui = table.OfNode(d.node);
+            if (ui && ui->element == tipOwner) {
+                hovered = &d;
+                break;
+            }
+        }
+    } else if (s.showTreeTooltip && f.mouseValid) {
         float bestD = FLT_MAX;
         for (const Ring& d : g_rings) {
             const float dx = f.mouse.x - d.x, dy = f.mouse.y - d.y, reach = d.r + d.thick * 0.5f + 1.0f;

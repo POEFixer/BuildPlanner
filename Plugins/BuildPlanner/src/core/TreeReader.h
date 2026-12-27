@@ -109,6 +109,12 @@ struct TreeTable {
     bool found = false;                        // true = the fields below are valid (problem == None)
     std::shared_ptr<const PassiveTree> tree;   // the tree data the nodes were resolved against
     uint64_t uiRoot = 0, panel = 0, canvas = 0;
+    // The controller's tree: its canvas hangs a few levels below the root child (`panel`). canvasParent = the
+    // canvas' parent (0 = `panel`, the mouse and keyboard layout); openChain = the elements between `panel` and the
+    // canvas, every one of which must be visible too.
+    uint64_t canvasParent = 0;
+    std::vector<uint64_t> openChain;
+    bool gamepad = false;
     float canvasW = 0;                         // the canvas' unscaled width (constant, 37116)
     int canvasChildren = 0;                    // revalidation: the canvas must keep this child count
     std::vector<TreeNodeUi> nodes;             // sorted by id, unique
@@ -214,6 +220,11 @@ private:
     // opens, after SetTree / Reset, or when the table is dropped. Null = no mismatch remembered.
     std::shared_ptr<const TreeTable> m_mismatch;
     int64_t m_mismatchMs = 0;
+    // The last search for the controller's tree through hidden elements, and what it found wrong: the searches in
+    // between see less, and their verdict alone would make the published problem alternate.
+    int64_t m_deepAllMs = INT64_MIN / 2;
+    uint64_t m_deepRoot = 0;
+    TreeProblem m_deepProblem = TreeProblem::None;
     friend struct TreeReaderImpl;   // helpers live in TreeReader.cpp
 };
 

@@ -3487,6 +3487,18 @@ struct PriceStatus { bool loaded=false; int totalItems=0;
                      float divineInChaos=0, exaltedInChaos=0;
                      int catsOk=0, catsPending=0, catsFailed=0; };
 
+// Where the prices come from. Unknown: an older host, or a source this header does not know.
+enum class PriceSource : int32_t {
+    Unknown   = PSDK_PRICE_SOURCE_UNKNOWN,
+    PoeNinja  = PSDK_PRICE_SOURCE_POE_NINJA,
+    Poe2Scout = PSDK_PRICE_SOURCE_POE2SCOUT,
+};
+// The source's own name, the same in every language; "" for Unknown.
+inline const char* PriceSourceName(PriceSource source) {
+    return source == PriceSource::PoeNinja ? "poe.ninja" : source == PriceSource::Poe2Scout ? "poe2scout" : "";
+}
+struct PriceOrigin { PriceSource source=PriceSource::Unknown; std::string league; };
+
 class PricesService {
     const PricesServiceAbi* m_abi = nullptr;
     const HostAbi*          m_host = nullptr;
@@ -3548,6 +3560,28 @@ public:
             if (name[0]) r.iconPath = IconPath(name);
         }
         return r;
+    }
+
+    // The host tells the league and the source of its prices (desktop 429+).
+    bool HasOrigin() const {
+        return m_host && m_host->size_bytes >= offsetof(HostAbi, get_prices_origin) + sizeof(m_host->get_prices_origin) &&
+               m_host->get_prices_origin;
+    }
+
+    // The league and the source of the loaded prices; while nothing is loaded, the selected ones. The
+    // source can differ from the selected one: when that site does not answer, the other one's prices are
+    // loaded. league is the exact name the source gives it ("HC Conquerors of Wraeclast"), "" while none
+    // is known. Unknown and "" on an older host. Ask again when GetRevision() changes, not on every frame.
+    PriceOrigin GetOrigin() const {
+        PriceOrigin origin;
+        if (!HasOrigin()) return origin;
+        char league[256] = {};
+        const int32_t source = m_host->get_prices_origin(league, static_cast<int32_t>(sizeof(league)));
+        league[sizeof(league) - 1] = '\0';
+        origin.league = league;
+        if (source == PSDK_PRICE_SOURCE_POE_NINJA || source == PSDK_PRICE_SOURCE_POE2SCOUT)
+            origin.source = static_cast<PriceSource>(source);
+        return origin;
     }
 
     uint64_t GetRevision() const {
