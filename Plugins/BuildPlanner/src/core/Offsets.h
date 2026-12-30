@@ -79,7 +79,7 @@ namespace bp {
     X(itemElEntity, 0x4E0, "hover", "inventory item element: -> item entity")                                                  \
     X(itemElTooltip, 0x598, "hover", "inventory item element: -> its tooltip element (ParentPtr == the item element)")         \
     X(uiElemTooltips, 0x120, "hover", "any UI element: std::vector of its tooltips {UiElement* tooltip, float2 anchor, u64} (tooltip ParentPtr == the element)") \
-    X(uiTooltipStride, 0x18, "hover", "tooltip vector entry size (the tooltip element pointer at +0)")                          \
+    X(uiTooltipStride, 0x20, "hover", "tooltip vector entry size (the tooltip element pointer at +0)")                          \
     /* ---- equipment slots and inventories (section 4.5) ---- */                                                              \
     X(uiInventoryPtr, 0x680, "gear", "inventory-bound UI element: -> InventoryStruct (only valid on inventory elements)")      \
     X(uiSlotCell, 0x690, "gear", "inventory-bound UI element: four u32 col, row, w, h of the slot inside its inventory")       \

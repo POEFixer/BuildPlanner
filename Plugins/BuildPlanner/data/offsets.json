@@ -102,7 +102,7 @@
   "_uiElemTooltips": "any UI element: std::vector of its tooltips {UiElement* tooltip, float2 anchor, u64} (tooltip ParentPtr == the element)",
   "uiElemTooltips": "0x120",
   "_uiTooltipStride": "tooltip vector entry size (the tooltip element pointer at +0)",
-  "uiTooltipStride": "0x18",
+  "uiTooltipStride": "0x20",
   "_gear": "Equipment slots and inventories.",
   "_uiInventoryPtr": "inventory-bound UI element: -> InventoryStruct (only valid on inventory elements)",
   "uiInventoryPtr": "0x680",

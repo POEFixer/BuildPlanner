@@ -394,6 +394,13 @@ inline Avoid GameTooltips(const TreePose& pose, const GearFrame& gear, const Ski
     avoid.Add(skills.tooltip);
     return avoid;
 }
+// With a controller something is always focused, so its tooltip always stands beside the Skills panel or the gem tiles: the
+// cards there keep off a worn item's tooltip alone, or it would never show.
+inline Avoid WornItemTooltip(const GearFrame& gear) {
+    Avoid avoid;
+    avoid.Add(gear.gameTooltip);
+    return avoid;
+}
 // The same with the Gemcutting window's frame (a gem tile's tooltip while one is hovered).
 inline Avoid GameTooltips(const TreePose& pose, const GearFrame& gear, const SkillsFrame& skills, const GemcutFrame& gemcut) {
     Avoid avoid = GameTooltips(pose, gear, skills);

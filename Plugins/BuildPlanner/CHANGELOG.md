@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.1.1
+
+- The plugin sees the game's own tooltips of passives, gems, sockets and backpack items again, with the mouse and with a controller; since Path of Exile 2 1.0 it saw only those of worn items. Rings, marks and cards no longer lie on top of them: the card of a passive opens where the game's tooltip is not, normally below the passive, and what would cover a tooltip is hidden while it shows.
+- With a controller the cards beside the Skills window and the Gemcutting window stay visible as before, because there the game always shows the tooltip of what is selected.
+
 ## 1.1.0
 
 - Controller support. With a controller the game shows other windows, and nothing beyond the import of a build worked there. Now your character and skills are read, and the hints show on the passive tree, the equipment, the Skills window and the Gemcutting window. They follow the controller's focus, and the mouse still works too. If you set "psdSlot" in config/offsets.json as a workaround, delete that file (thanks @ali-ee)

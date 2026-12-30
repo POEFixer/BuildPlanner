@@ -41,6 +41,7 @@ constexpr size_t kMaxTooltipEntries = 4;      // more tooltips on one element: n
 constexpr uint32_t kMaxTooltipStride = 0x100;
 constexpr uint32_t kMaxManagerSpan = 0x400;   // the manager's fields are read in one block up to this span
 constexpr float kMaxTooltipUnits = 20000.0f;  // a tooltip's own unscaled size beyond this is not a size
+constexpr float kMinTooltipUnits = 1.0f;      // nor below this: a passive's tooltip holds whatever its memory held
 constexpr float kMaxTooltipPx = 20000.0f;
 constexpr float kMouseSlack = 1.0f;           // the game's mouse is integer; rectangles are not
 
@@ -92,8 +93,8 @@ bool SaneTooltipRect(const Rect& r) {
 }
 
 bool SaneOwnSize(const UiElem& e) {
-    return std::isfinite(e.w) && std::isfinite(e.h) && e.w > 0.0f && e.h > 0.0f && e.w <= kMaxTooltipUnits &&
-           e.h <= kMaxTooltipUnits;
+    return std::isfinite(e.w) && std::isfinite(e.h) && e.w >= kMinTooltipUnits && e.h >= kMinTooltipUnits &&
+           e.w <= kMaxTooltipUnits && e.h <= kMaxTooltipUnits;
 }
 
 Rect Union(const Rect& a, const Rect& b) {
@@ -249,7 +250,8 @@ GameTooltip ReadGameTooltip(IGame& g, const TooltipSource& s, GameHover* hover) 
         if (!ReadHover(g, s, h)) return {};
         if (hover) *hover = h;
         if (s.focus && h.owner != 0) {
-            // The controller UI: the owner is the focused element; its card is in the popup layer.
+            // The controller UI: the owner is the focused element, and its tooltip is in its own list as with the mouse
+            // (18 live looks on 1.0.1.2.3, the popup layer empty in all of them). The layer answers when the list does not.
             GameTooltip t = TooltipOfImpl(g, s, h.owner, h.mouse, false);
             if (t.ok) return t;
             const UiElem oe = g.UiRead(h.owner);

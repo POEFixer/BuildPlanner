@@ -185,7 +185,8 @@ void DrawGemcut(App& app) {
     const float frameLeft = gf.column.ok ? std::min(gf.column.x, gf.clip.x - border) : gf.clip.x - border;
     const float top = gf.column.ok ? std::min(gf.column.y, gf.clip.y) : gf.clip.y;
 
-    const theme::Avoid tips = theme::GameTooltips(f.pose, f.gearFrame, f.skillsFrame, gf);
+    const theme::Avoid tips = state.tooltipSource.focus ? theme::WornItemTooltip(f.gearFrame)
+                                                        : theme::GameTooltips(f.pose, f.gearFrame, f.skillsFrame, gf);
     theme::Avoid own;
     own.Add(theme::SkillsWindowBox());
     own.Add(theme::HoverCardBox());

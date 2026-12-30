@@ -211,7 +211,9 @@ void DrawWindow(App& app) {
     const float opacity = app.Config().cardOpacity;
 
     if (g_lastBox.ok && f.overlayActive) {
-        const theme::Avoid tips = theme::GameTooltips(f.pose, f.gearFrame, f.skillsFrame, f.gemcutFrame);
+        const bool controller = f.skills && f.skills->tooltipSource.focus;
+        const theme::Avoid tips = controller ? theme::WornItemTooltip(f.gearFrame)
+                                             : theme::GameTooltips(f.pose, f.gearFrame, f.skillsFrame, f.gemcutFrame);
         if (tips.Hits(ImVec2(g_lastBox.x, g_lastBox.y), ImVec2(g_lastBox.w, g_lastBox.h))) return;
     }
 

@@ -259,6 +259,12 @@ void DrawSkills(App& app) {
     theme::Avoid avoid = theme::GameTooltips(f.pose, f.gearFrame, sf);
     avoid.Add(theme::HoverCardBox());
     avoid.Add(theme::SkillsWindowBox());
+    theme::Avoid column = avoid;
+    if (state.tooltipSource.focus) {
+        column = theme::WornItemTooltip(f.gearFrame);
+        column.Add(theme::HoverCardBox());
+        column.Add(theme::SkillsWindowBox());
+    }
 
     // The guess for a game whose tooltips cannot be read (see the top of this file).
     Rect hovered;
@@ -269,7 +275,7 @@ void DrawSkills(App& app) {
         guessHidesColumn = hovered.ok || (f.inventoryOpen && f.mouseValid && f.mouse.x >= inventoryLeft);
     }
     if (s.showSkillMarks && advice.charKnown) DrawSocketMarks(dl, f, advice, avoid, hovered);
-    if (!guessHidesColumn) DrawColumn(dl, app, advice, avoid);
+    if (!guessHidesColumn) DrawColumn(dl, app, advice, column);
 }
 
 } // namespace

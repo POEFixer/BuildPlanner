@@ -62,10 +62,13 @@ inline constexpr int kMinGearSlots = 10;
 //   - The rule (ReadGameTooltip): the owner, else the hovered element; it counts only when its own
 //     visible bit is set, its rectangle contains the game's mouse and one of its tooltips has it as
 //     parent, the visible bit and a sane rectangle. Item and gem tooltips size themselves; a passive's
-//     own size is garbage, so its rectangle is the union of its children [0] (title) and [1] (body).
-//   - Not covered by the rule (TreePose adds it): the passive under the mouse (the hovered pointer was
-//     never seen on a node). Known gap: a Skills panel socket hovered while the panel is closed with a
-//     key keeps its tooltip "shown" until the mouse moves off the socket's old place.
+//     own size is garbage (at times a tiny positive number), so its rectangle is the union of its children
+//     [0] (title) and [1] (body).
+//   - TreePose adds the passive under the mouse for when the manager names no owner. Known gap: what is
+//     hovered while its panel is closed with a key keeps its tooltip "shown" until the mouse moves off the
+//     old place.
+// Client 1.0.1.2.3 (2026-12-30, with the mouse and with a controller): the owner names worn and backpack items, gems, support sockets
+// and passives alike, and the box is where the game draws the tooltip.
 
 // What the render thread needs to find the game's tooltip; published by the watcher with each state.
 // manager == 0: the UI manager was not found (or failed its check): no tooltip is ever reported.
@@ -73,9 +76,9 @@ struct TooltipSource {
     uint64_t manager = 0;
     uint32_t hovered = 0, owner = 0, mouseX = 0, mouseY = 0;   // Offsets::mgrHovered, mgrTooltipOwner, mgrMouseX / Y
     uint32_t tooltips = 0, stride = 0;                         // Offsets::uiElemTooltips, uiTooltipStride
-    // The controller UI: the tooltip owner follows the controller's focus (and the mouse), and the game draws the
-    // tooltip in its popup layer, not as the owner's child. So the owner is trusted wherever the mouse is, and the
-    // rect comes from `popup`.
+    // The controller UI: the tooltip owner follows the controller's focus (and the mouse), so the owner is trusted
+    // wherever the mouse is. The rect comes from the owner's own list, as with the mouse, and from the game's popup
+    // layer `popup` only when that list gives none.
     bool focus = false;
     uint64_t popup = 0;           // the controller GameUI's "popup_manager" (0 = not found)
     bool operator==(const TooltipSource&) const = default;
