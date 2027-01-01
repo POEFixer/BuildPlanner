@@ -49,6 +49,8 @@ constexpr int64_t kCharPeriodMs = 500, kCharPeriodTreeMs = 100, kPlayerPeriodMs 
 constexpr int64_t kBuildFileSettleMs = 1500;
 // What may be pasted: a code of a very large build is a few hundred KiB.
 constexpr size_t kMaxImportTextBytes = 24u << 20;
+constexpr int64_t kFoundBuildsPeriodMs = 2000;   // the list of downloaded build files is made again
+constexpr int64_t kFoundBuildsShownMs = 1000;    // and it counts as shown this long after a frame that asked for it
 constexpr size_t kMaxDemoFileBytes = 64u << 10;
 
 int64_t NowMs() {
@@ -273,6 +275,11 @@ struct App::Shared {
     bool saving = false;
     std::condition_variable saveCv;              // `saving` ended
 
+    // The list of downloaded build files: asked for in `list`, made between jobs, back in `found`.
+    std::optional<std::vector<std::filesystem::path>> list;   // the folders, empty = BuildFileFolders()
+    std::optional<std::vector<FoundBuild>> found;
+    std::atomic<bool> stopping{false};           // Stop() waits for the job thread
+
     // render -> watcher
     std::shared_ptr<const PassiveTree> tree;
     uint64_t treeRev = 0;
@@ -363,6 +370,7 @@ void App::Stop() {
                 std::lock_guard<std::mutex> lock(m_shared->mu);
                 m_shared->stop = true;
                 m_shared->cancel.store(true);
+                m_shared->stopping.store(true);
             }
             m_shared->jobCv.notify_all();
             m_shared->watchCv.notify_all();
@@ -388,6 +396,9 @@ void App::Stop() {
     m_shared.reset();   // after the joins: the threads used it
     m_game.reset();     // after the watcher: its readers refer to it
     m_job = JobKind::None;
+    m_foundBuilds.clear();
+    m_foundWantedMs = m_foundListedMs = 0;
+    m_listPosted = false;
     DropWaitingImport();
     m_wantsOverlay.store(false);
     m_active = ActiveView{};
@@ -508,6 +519,7 @@ void App::LoadDemo() {
     m_demoMouse = Vec2{};
     m_demoTab.clear();
     m_demoBuild.clear();
+    m_demoDownloads.clear();
     m_readsGame = m_hostCompatible;
 
     const FileRead file = ReadFileCapped(m_configDir / L"demo.json", kMaxDemoFileBytes);
@@ -541,6 +553,7 @@ void App::LoadDemo() {
     }
     m_demoBuild = resolve(text("build"));
     m_demoTab = text("tab");
+    m_demoDownloads = resolve(text("downloads"));
     if (const auto it = j.find("open"); it != j.end() && it->is_boolean()) m_demoOpenAll = it->get<bool>();
     if (const auto it = j.find("window"); it != j.end() && it->is_boolean()) m_demoWindow = it->get<bool>();
     if (const auto it = j.find("mouse"); it != j.end() && it->is_array() && it->size() == 2 && (*it)[0].is_number() &&
@@ -568,6 +581,7 @@ bool App::WaitForJob(int64_t timeoutMs) {
 // picture, so the data, the demo build and the readers' first passes must be there before frame one.
 void App::SettleDemo() {
     WaitForJob(60000);   // the data files
+    if (!m_demoDownloads.empty()) m_foundBuilds = GroupBuildFiles(ScanBuildFiles({m_demoDownloads}, {}, nullptr));
     if (!m_demoBuild.empty()) {
         const std::string source = "demo: " + PathUtf8(m_demoBuild.filename());
         const StoredBuild* stored = nullptr;
@@ -614,20 +628,24 @@ void App::SettleDemo() {
 
 void App::JobMain() {
     Shared& sh = *m_shared;
+    std::vector<BuildFileEntry> buildFiles;   // the last list: a file that did not change is not read again
     for (;;) {
         std::function<JobResult()> job;
         std::unique_ptr<SaveJob> save;
+        std::optional<std::vector<std::filesystem::path>> list;
         {
             std::unique_lock<std::mutex> lock(sh.mu);
-            sh.jobCv.wait(lock, [&sh] { return sh.stop || sh.hasJob || sh.save; });
+            sh.jobCv.wait(lock, [&sh] { return sh.stop || sh.hasJob || sh.save || sh.list; });
             if (sh.stop) return;
             if (sh.save) {   // before a job posted since: it is short, and SaveNow() may be waiting for it
                 save = std::move(sh.save);
                 sh.saving = true;
-            } else {
+            } else if (sh.hasJob) {
                 job = std::move(sh.job);
                 sh.job = nullptr;
                 sh.hasJob = false;
+            } else {
+                list.swap(sh.list);
             }
         }
         if (save) {
@@ -638,6 +656,18 @@ void App::JobMain() {
                 sh.saving = false;
             }
             sh.saveCv.notify_all();
+            continue;
+        }
+        if (list) {
+            std::vector<FoundBuild> found;
+            try {
+                buildFiles = ScanBuildFiles(list->empty() ? BuildFileFolders() : *list, buildFiles, &sh.stopping);
+                found = GroupBuildFiles(buildFiles);
+            } catch (...) {
+                found.clear();
+            }
+            std::lock_guard<std::mutex> lock(sh.mu);
+            sh.found = std::move(found);
             continue;
         }
         JobResult r;
@@ -859,6 +889,31 @@ bool App::StartImport(std::string text) {
     note.tone = JobNote::Tone::Busy;
     note.text = Tr("import_busy");
     return true;
+}
+
+const std::vector<FoundBuild>& App::FoundBuilds() {
+    m_foundWantedMs = NowMs();
+    return m_foundBuilds;
+}
+
+// Takes the list the job thread made and asks for the next one while the Builds tab shows it.
+void App::ListBuildFiles() {
+    // A demo lists its own folder once, at its start: it never looks at the user's files.
+    if (m_demo || !m_shared || !m_shared->jobThread.joinable()) return;
+    std::lock_guard<std::mutex> lock(m_shared->mu);
+    if (m_listPosted) {
+        if (!m_shared->found) return;
+        m_foundBuilds = std::move(*m_shared->found);
+        m_shared->found.reset();
+        m_listPosted = false;
+    }
+    const int64_t now = NowMs();
+    if (m_foundWantedMs == 0 || now - m_foundWantedMs > kFoundBuildsShownMs) return;
+    if (m_foundListedMs != 0 && now - m_foundListedMs < kFoundBuildsPeriodMs) return;
+    m_shared->list = m_buildFileFolders;
+    m_listPosted = true;
+    m_foundListedMs = now;
+    m_shared->jobCv.notify_all();
 }
 
 bool App::ImportWhenFree(std::string text) {
@@ -1110,6 +1165,7 @@ void App::Pump(bool typing) {
     UpdateWantsOverlay();
     KeepBuildFileUpdated();
     FlushSaves(false);
+    ListBuildFiles();
 }
 
 // The "Build skills" window (SkillsWindowState, core/Settings.h). Pump runs twice in a frame that draws both
@@ -1295,7 +1351,7 @@ void App::ApplyImport(JobResult& r) {
     // guard refuses it, takes it out again): m_active.build would dangle. Dropped before, resolved again right
     // after, whatever the outcome.
     m_active = ActiveView{};
-    const std::string id = m_store.AddWithinLimit(r.import.build, r.import.source, UnixSeconds(), &warnings, &tooLarge);
+    const std::string id = m_store.AddWithinLimit(r.import.build, r.import.source, UnixSeconds(), &warnings, &tooLarge, kMaxStoreFileBytes, r.import.name);
     InvalidateDerived();
     for (const std::string& w : r.import.warnings) LogInfo("import: " + w);
     for (const std::string& w : warnings) LogInfo("import: " + w);
@@ -1316,6 +1372,7 @@ void App::ApplyImport(JobResult& r) {
                                   {"trees", std::to_string(b ? b->specs.size() : 0)},
                                   {"skills", std::to_string(b ? b->skillSets.size() : 0)},
                                   {"gear", std::to_string(b ? b->itemSets.size() : 0)}});
+    if (r.import.unknownPassives > 0) note.text += " " + TrF("import_ok_unknown", {{"n", std::to_string(r.import.unknownPassives)}});
 }
 
 // The Builds tab shows ONE result line for the game's Build Planner card: both file jobs write it.

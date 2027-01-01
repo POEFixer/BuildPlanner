@@ -98,6 +98,8 @@ bool SameItem(const BuildItem& want, const EquippedItem& have, bool* comparable)
     try {
         if (!have.present) {
             cmp = true;   // nothing is worn: certainly not the build's item
+        } else if (!UniqueLike(want.rarity) && Trim(want.base).empty()) {
+            cmp = false;   // the author's words, no item (shown::DescribedOnly)
         } else if (UniqueLike(want.rarity) != (have.rarity == Rarity::Unique)) {
             cmp = true;   // a unique against a non-unique, either way
         } else if (UniqueLike(want.rarity)) {

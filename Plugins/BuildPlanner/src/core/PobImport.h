@@ -88,6 +88,8 @@ enum class InputKind : uint8_t {
     MobalyticsNotBuild,  // any other mobalytics.gg/poe-2/... page (a guide, the planner, a list, a
                          // profile): NOT importable; the UI asks for a build's address
     MobalyticsPoe1,      // mobalytics.gg/poe/...: a Path of Exile 1 page; NOT importable
+    BuildFileText,       // the content of a file of the game's Build Planner (starts with '{'): BuildFileImport.h
+    BuildFilePath,       // full paths of such files, "C:\...\x.build" (one, or several of one build)
     Unknown
 };
 
@@ -104,7 +106,8 @@ struct Classified {
 };
 
 // Classifies trimmed input (a UTF-8 BOM is ignored). A known link in angle brackets ("<https://pobb.in/x>",
-// as Discord writes links) is that link. Order: '<' first -> PobXml; a link when the text is at most
+// as Discord writes links) is that link. Order: '<' first -> PobXml; '{' first -> BuildFileText; nothing but paths of
+// .build files -> BuildFilePath; a link when the text is at most
 // 16 KiB, has no whitespace or control characters and names a known host (http://, https:// or no
 // scheme; "www." optional; query and fragment dropped; ids and user names [A-Za-z0-9_-]{1,64}; a
 // Mobalytics build slug [a-z0-9-]{1,128}, a uuid 8-4-4-4-12 hex digits); at least 64 base64url
@@ -112,7 +115,7 @@ struct Classified {
 Classified ClassifyInput(std::string_view text);
 
 // true for the kinds an import can start from by itself: a code, XML, a *Link kind, a poe.ninja
-// character page or a Mobalytics build. The Builds tab starts the import on a paste when this is true.
+// character page, a Mobalytics build, a build file or its path. The Builds tab starts the import on a paste when this is true.
 bool StartsImport(InputKind kind);
 
 // The hosts the import may contact (lower case). The App binds HttpSend to this list.
@@ -165,10 +168,16 @@ enum class ImportProblem : uint8_t {
     MobalyticsNotBuild,    // a page that is no build: ask for a build's address or a Path of Building code
     MobalyticsNotFound,    // no build at this address (removed, renamed, an incomplete link)
     MobalyticsPrivate,     // a private build or a draft only its author sees
-    MobalyticsFormat,      // an answer this plugin cannot read (Mobalytics changed it, or asks for a browser check)
+    MobalyticsFormat,      // an answer this plugin cannot read (Mobalytics changed it)
     MobalyticsDownload,    // Mobalytics could not be reached (`detail` has the cause)
     MobalyticsNoVariants,  // no variant of the build has passive points
-    MobalyticsBusy         // Mobalytics limits the requests (HTTP 429): wait and import again
+    MobalyticsBusy,        // Mobalytics limits the requests (HTTP 429): wait and import again
+    MobalyticsBrowserCheck,   // Mobalytics lets only web browsers in (HTTP 403): import the build's file instead
+    // A .build file (BuildFileImport.h; `detail` names the file and the cause):
+    BuildFileRead,         // it could not be opened or read
+    BuildFileParse,        // it is no build file, or a damaged one
+    BuildFileEmpty,        // it has no passive, or none the current tree has
+    BuildFileNoTree        // the plugin's own passive tree data is not loaded
 };
 
 struct ImportResult {
@@ -177,7 +186,9 @@ struct ImportResult {
     ImportProblem problem = ImportProblem::None;
     BuildData build;                      // valid when ok
     std::string source;                   // the link the user pasted (trimmed, <= kMaxSourceBytes),
-                                          // or "PoB code" / "PoB XML"
+                                          // or "PoB code" / "PoB XML"; of a .build file its "link", else its name
+    std::string name;                     // the build's name when its file gives one (a .build file), else ""
+    size_t unknownPassives = 0;           // a .build file: passives the tree data does not know, left out
     std::string detail;                   // English cause for the log and the red line's "(...)"; "" when ok
     std::vector<std::string> warnings;    // English; caps applied, ids dropped (ok may still be true)
 };
@@ -185,8 +196,9 @@ struct ImportResult {
 // The whole import: classify -> download when it is a link -> decode -> parse (a Mobalytics build:
 // ImportMobalytics, Mobalytics.h). `http` performs the downloads (never called for a code or XML; at
 // most twice for a poe.ninja character or a Mobalytics build); it must honour `cancel`. A set `cancel`
-// gives Cancelled. `gems` and `tree` may be null; only a Mobalytics build uses `tree` (its class,
-// ascendancy and choice passives are resolved through it). A failed import has an empty `build`.
+// gives Cancelled. A BuildFilePath reads the files it names from the disk. `gems` and `tree` may be null; a
+// Mobalytics build resolves its class, ascendancy and choice passives through `tree`, and a .build file cannot
+// be read without it. A failed import has an empty `build`.
 ImportResult ImportFromText(std::string_view text, const std::atomic<bool>* cancel, const HttpFn& http,
                             const GemData* gems = nullptr, const PassiveTree* tree = nullptr);
 

@@ -15,7 +15,7 @@
 //                   otherwise in game, 1 s out of game.
 //   JOB thread      owned by App: one job at a time (JobKind), cancellable. A job works on COPIES and its
 //                   result is applied in Pump(). Between jobs it writes settings.json and builds.json, from
-//                   copies too.
+//                   copies too, and lists the downloaded build files while the Builds tab shows them.
 //   Stop() (OnDisable and the destructor) stops and joins both: hot reload unloads the DLL, so no thread
 //   may outlive the App.
 //
@@ -37,6 +37,7 @@
 
 #include "../../../../POEFixer/plugin_sdk/PluginSDK.h"
 
+#include "../core/BuildFileImport.h"
 #include "../core/BuildStore.h"
 #include "../core/CharReader.h"
 #include "../core/Game.h"
@@ -284,6 +285,12 @@ public:
     bool ImportWaiting() const { return m_importWaiting; }
     void DropWaitingImport();
     void CancelJob();                          // asks the running job to stop
+    // The build files in Downloads and in the game's BuildPlanner folder (BuildFileImport.h), newest first.
+    // While this is called the list is made again every two seconds, on the job thread; empty until the first
+    // time. A demo lists only the folder its file names.
+    const std::vector<FoundBuild>& FoundBuilds();
+    // Tests: the folders to look in instead. Before Start().
+    void SetBuildFileFolders(std::vector<std::filesystem::path> folders) { m_buildFileFolders = std::move(folders); }
     bool JobRunning() const { return m_job != JobKind::None; }
     JobKind RunningJob() const { return m_job; }
     const JobNote& Note(JobKind kind) const { return m_notes[static_cast<size_t>(kind)]; }
@@ -366,6 +373,7 @@ private:
     void UpdateWantsOverlay();
     void FlushSaves(bool force);
     void PostSave(bool settings, bool store);
+    void ListBuildFiles();
     void ApplySave();
     void EndSave();
     void NoteSave(WriteBehind& file, const char* name, bool saved, std::string error);
@@ -414,6 +422,10 @@ private:
     std::string m_lastImportedId;
     bool m_importWaiting = false;              // ImportWhenFree: m_waitingImport is to be imported
     std::string m_waitingImport;
+    std::vector<FoundBuild> m_foundBuilds;
+    std::vector<std::filesystem::path> m_buildFileFolders;   // empty = BuildFileFolders()
+    int64_t m_foundWantedMs = 0, m_foundListedMs = 0;        // FoundBuilds was last called / the last list was asked for
+    bool m_listPosted = false;                               // the job thread has a list to make
     std::vector<std::string> m_problems;
 
     SkillsWindowState m_skillsWindow;
@@ -428,7 +440,7 @@ private:
     bool m_demo = false, m_demoOpenAll = false, m_demoMouseSet = false, m_demoWindow = false;
     Vec2 m_demoMouse;
     std::string m_demoTab;
-    std::filesystem::path m_demoBuild;
+    std::filesystem::path m_demoBuild, m_demoDownloads;
 
     uint64_t m_storeRev = 1;                   // moves on every store / selection change
     uint64_t m_derivedKey[4] = {};             // what the derived views were built from

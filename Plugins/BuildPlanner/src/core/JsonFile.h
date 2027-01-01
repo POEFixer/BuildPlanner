@@ -58,6 +58,10 @@ AsideResult MoveFileAside(const std::filesystem::path& file, const std::filesyst
 // Deletes a file. true when it is gone afterwards (also when it never existed). Never throws.
 bool RemoveFile(const std::filesystem::path& path, std::string* error);
 
+// Is the nesting of a JSON text within `maxDepth` (brackets outside strings)? For untrusted text, asked before the
+// parser sees it.
+bool JsonNestingWithin(std::string_view s, size_t maxDepth);
+
 // The path as UTF-8 (for log lines and diagnostics). Never throws.
 std::string PathUtf8(const std::filesystem::path& path);
 

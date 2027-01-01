@@ -33,7 +33,6 @@ namespace {
 
 using ojson = nlohmann::ordered_json;
 
-constexpr size_t kMaxBuildFileBytes = 4u << 20;
 constexpr size_t kMaxNameCodePoints = 120;
 
 std::string NoBraces(std::string_view s) {

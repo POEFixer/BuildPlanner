@@ -122,6 +122,11 @@ std::string ImportProblemText(ImportProblem problem, const std::string& detail) 
     case ImportProblem::MobalyticsDownload: return I18n::TrF("import_problem_moba_download", {{"detail", detail}});
     case ImportProblem::MobalyticsNoVariants: return I18n::Tr("import_problem_moba_no_variants");
     case ImportProblem::MobalyticsBusy: return I18n::Tr("import_problem_moba_busy");
+    case ImportProblem::MobalyticsBrowserCheck: return I18n::Tr("import_problem_moba_browser");
+    case ImportProblem::BuildFileRead: return I18n::TrF("import_problem_file_read", {{"detail", detail}});
+    case ImportProblem::BuildFileParse: return I18n::TrF("import_problem_file_parse", {{"detail", detail}});
+    case ImportProblem::BuildFileEmpty: return I18n::TrF("import_problem_file_empty", {{"detail", detail}});
+    case ImportProblem::BuildFileNoTree: return I18n::Tr("import_problem_file_no_tree");
     }
     return {};
 }

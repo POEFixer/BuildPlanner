@@ -23,6 +23,12 @@ inline bool SameBaseOnly(const BuildItem& item, SlotMatch match, std::string_vie
     return item.DisplayName() != matched;
 }
 
+// An item the author describes in words ("Any Belt", a sentence; BuildFileImport.h): there is no name to compare
+// with what is worn, and no look into the inventory changes that.
+inline bool DescribedOnly(const BuildItem& item) {
+    return item.base.empty() && item.rarity != Rarity::Unique && item.rarity != Rarity::Relic;
+}
+
 // How many sockets Path of Building's "Sockets:" text names ("S S S", "S-S", "S"): one per token,
 // tokens separated by spaces, tabs or dashes. "" -> 0. The game shows a count, never PoB's notation.
 inline int CountSockets(std::string_view sockets) {

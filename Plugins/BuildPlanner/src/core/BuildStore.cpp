@@ -890,11 +890,12 @@ std::string BuildStore::Add(const BuildData& build, const std::string& source, i
 }
 
 std::string BuildStore::AddWithinLimit(const BuildData& build, const std::string& source, int64_t importedAt,
-                                       std::vector<std::string>* warnings, bool* tooLarge, size_t maxFileBytes) {
+                                       std::vector<std::string>* warnings, bool* tooLarge, size_t maxFileBytes,
+                                       const std::string& name) {
     if (tooLarge) *tooLarge = false;
     std::string id;
     try {
-        id = Add(build, source, importedAt, warnings);
+        id = Add(build, source, importedAt, warnings, name);
         if (id.empty()) return {};
         if (FileBytes() <= maxFileBytes) return id;
         Remove(id);

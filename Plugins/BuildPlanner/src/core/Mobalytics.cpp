@@ -14,6 +14,7 @@
 
 #include "BuildStore.h"   // Utf8Clamp
 #include "GemData.h"
+#include "JsonFile.h"   // JsonNestingWithin
 #include "TreeData.h"
 
 namespace bp {
@@ -116,28 +117,6 @@ bool Truthy(const json* v) {
     if (!v || v->is_null()) return false;
     if (v->is_boolean()) return v->get<bool>();
     if (v->is_string()) return !v->get_ref<const std::string&>().empty();
-    return true;
-}
-
-// Is the nesting of a JSON text within `maxDepth` (brackets outside strings)? Checked before the parser.
-bool NestingWithin(std::string_view s, size_t maxDepth) {
-    size_t depth = 0;
-    bool inString = false, escaped = false;
-    for (const char c : s) {
-        if (inString) {
-            if (escaped) escaped = false;
-            else if (c == '\\') escaped = true;
-            else if (c == '"') inString = false;
-            continue;
-        }
-        if (c == '"') {
-            inString = true;
-        } else if (c == '{' || c == '[') {
-            if (++depth > maxDepth) return false;
-        } else if (c == '}' || c == ']') {
-            if (depth > 0) --depth;
-        }
-    }
     return true;
 }
 
@@ -617,7 +596,7 @@ void Warn(std::vector<std::string>& out, size_t n, const std::string& text) {
 // The static gem list: slug -> {urlSlug, name, isSupport}. Empty when the answer is not that list.
 GemList ParseGemList(const std::string& body, std::string& why) {
     GemList list;
-    if (!NestingWithin(body, kMobalyticsMaxJsonDepth)) {
+    if (!JsonNestingWithin(body, kMobalyticsMaxJsonDepth)) {
         why = "the gem list is nested too deeply";
         return list;
     }
@@ -667,9 +646,12 @@ bool Post(const HttpFn& http, const HttpRequest& req, const std::atomic<bool>* c
     if (h.status == 200) return Failed(r, h.error == "response too large" ? ImportProblem::MobalyticsFormat : ImportProblem::MobalyticsDownload, why);
     if (h.status == 429) return Failed(r, ImportProblem::MobalyticsBusy, why);
     if (h.status == 0 || h.status >= 500) return Failed(r, ImportProblem::MobalyticsDownload, why);
-    // 400 = the query was refused (a GraphQL validation error: the interface changed), 403 = a browser
-    // check, a redirect or any other status: not an answer this plugin reads. Http keeps no body of a
-    // status other than 200 (Http.h), so the status is all there is to say.
+    // 403: a browser check in front of the site (seen from 2027-01-01 on, for every request). Nothing the plugin
+    // may send passes it, and another plugin version does not either.
+    if (h.status == 403) return Failed(r, ImportProblem::MobalyticsBrowserCheck, why);
+    // 400 = the query was refused (a GraphQL validation error: the interface changed), a redirect or any other
+    // status: not an answer this plugin reads. Http keeps no body of a status other than 200 (Http.h), so the
+    // status is all there is to say.
     return Failed(r, ImportProblem::MobalyticsFormat, std::string("Mobalytics refused the ") + what + ": " + why);
 }
 
@@ -680,7 +662,7 @@ bool ImportImpl(const Classified& link, const std::atomic<bool>* cancel, const H
 
     HttpResult h;
     if (!Post(http, MobalyticsDocumentRequest(link), cancel, r, h, "build")) return false;
-    if (!NestingWithin(h.body, kMobalyticsMaxJsonDepth)) return Failed(r, ImportProblem::MobalyticsFormat, "Mobalytics' answer is nested too deeply");
+    if (!JsonNestingWithin(h.body, kMobalyticsMaxJsonDepth)) return Failed(r, ImportProblem::MobalyticsFormat, "Mobalytics' answer is nested too deeply");
     json d = json::parse(h.body.begin(), h.body.end(), nullptr, false);
     h.body = std::string();
     if (d.is_discarded() || !d.is_object()) return Failed(r, ImportProblem::MobalyticsFormat, "Mobalytics' answer is not JSON");

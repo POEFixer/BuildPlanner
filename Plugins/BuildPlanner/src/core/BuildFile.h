@@ -1,7 +1,7 @@
 #pragma once
 // BuildFile.h - writes a stage of a build as a file of the game's own Build Planner:
 // PoE2 reads *.build JSON files from Documents\My Games\Path of Exile 2\BuildPlanner and shows them
-// natively. Schema: GGG's developer documentation (pathofexile.com/developer/docs/game, "Build
+// natively. Reading the files of build sites is BuildFileImport.h. Schema: GGG's developer documentation (pathofexile.com/developer/docs/game, "Build
 // Planner"); Path of Building (PoE2)'s writer: src/Modules/BuildExportPoE2.lua. No SDK, never throws.
 //
 // One file per build: "POEFixer - <build name>.build", for the stage in effect. The plugin only ever
@@ -45,6 +45,7 @@ namespace bp {
 inline constexpr std::string_view kBuildFilePrefix = "POEFixer - ";
 inline constexpr std::string_view kBuildFileExt = ".build";
 inline constexpr std::string_view kBuildFileAuthor = "POEFixer Build Planner";
+inline constexpr size_t kMaxBuildFileBytes = 4u << 20;   // a larger file is never read
 
 // The JSON text of the .build file for `sets` of `build` (2-space indent, UTF-8). `tree` gives the
 // passives' string ids (null or empty: "passives" is left out). `stageTitle` may be "". `gems` tells which gem

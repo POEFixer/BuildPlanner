@@ -223,4 +223,25 @@ bool RemoveFile(const std::filesystem::path& path, std::string* error) {
     }
 }
 
+bool JsonNestingWithin(std::string_view s, size_t maxDepth) {
+    size_t depth = 0;
+    bool inString = false, escaped = false;
+    for (const char c : s) {
+        if (inString) {
+            if (escaped) escaped = false;
+            else if (c == '\\') escaped = true;
+            else if (c == '"') inString = false;
+            continue;
+        }
+        if (c == '"') {
+            inString = true;
+        } else if (c == '{' || c == '[') {
+            if (++depth > maxDepth) return false;
+        } else if (c == '}' || c == ']') {
+            if (depth > 0) --depth;
+        }
+    }
+    return true;
+}
+
 } // namespace bp

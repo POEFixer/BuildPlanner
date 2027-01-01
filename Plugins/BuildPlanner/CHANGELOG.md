@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.1.2
+
+- New: build files (`.build`) are imported. Build sites offer them for download, for example Mobalytics ("Build Planner Export" in a guide). A downloaded file appears on the Builds tab under "Downloaded build files" by itself; one press imports it. The files of a guide's variants become one build with a stage per file, and a file with level ranges becomes a stage per range. The path of a file, or its text, can also be pasted into the import field.
+- Mobalytics links: the site now checks for a web browser, which a plugin cannot pass, so its links do not import any more. The Builds tab says that and how to import the build's file instead; before, it only advised to update the plugin.
+
 ## 1.1.1
 
 - The plugin sees the game's own tooltips of passives, gems, sockets and backpack items again, with the mouse and with a controller; since Path of Exile 2 1.0 it saw only those of worn items. Rings, marks and cards no longer lie on top of them: the card of a passive opens where the game's tooltip is not, normally below the passive, and what would cover a tooltip is hidden while it shows.

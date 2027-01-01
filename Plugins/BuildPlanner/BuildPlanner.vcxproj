@@ -97,6 +97,7 @@
   </ItemDefinitionGroup>
   <ItemGroup>
     <ClCompile Include="src\core\BuildFile.cpp" />
+    <ClCompile Include="src\core\BuildFileImport.cpp" />
     <ClCompile Include="src\core\BuildStore.cpp" />
     <ClCompile Include="src\core\CharReader.cpp" />
     <ClCompile Include="src\core\GearMatch.cpp" />
@@ -154,6 +155,7 @@
   </ItemGroup>
   <ItemGroup>
     <ClInclude Include="src\core\BuildFile.h" />
+    <ClInclude Include="src\core\BuildFileImport.h" />
     <ClInclude Include="src\core\BuildStore.h" />
     <ClInclude Include="src\core\CharReader.h" />
     <ClInclude Include="src\core\Game.h" />

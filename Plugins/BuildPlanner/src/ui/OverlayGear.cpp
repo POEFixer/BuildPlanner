@@ -105,7 +105,7 @@ void BuildCard(Card& card, const BuildItem& item, GearSlot slot, const SlotAdvic
     case SlotMatch::Empty: card.MarkLine(Mark::Dot, I18n::Tr("ov_gear_empty"), theme::kWarn); break;
     case SlotMatch::Unknown:
     case SlotMatch::NoBuildItem:
-    default: card.Small(I18n::Tr("ov_gear_unknown")); break;
+    default: card.Small(shown::DescribedOnly(item) ? I18n::Tr("gear_described") : I18n::Tr("ov_gear_unknown")); break;
     }
 }
 

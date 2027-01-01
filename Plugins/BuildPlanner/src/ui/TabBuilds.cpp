@@ -1,4 +1,4 @@
-// TabBuilds.cpp - the Builds tab: the import row, the saved builds, the stages with their skill set and gear
+// TabBuilds.cpp - the Builds tab: the import row, the downloaded build files, the saved builds, the stages with their skill set and gear
 // set, and the card of the game's own Build Planner.
 // BP_TESTS_EXCLUDE: ImGui + the plugin SDK; not built into tests/.
 //
@@ -125,6 +125,55 @@ void ImportCard(App& app) {
 
     if (havePasted) SendToImporter(app, std::move(pasted), field);
     else if (start) SendToImporter(app, g_input, field);
+}
+
+// ---- downloaded build files ----
+
+constexpr size_t kMaxFileRows = 8;
+
+// The .build files the player downloaded, one row per build. Shown only while there are any: how to get one is in
+// the import card's help and in the text about a link the site does not let the plugin read.
+void BuildFilesCard(App& app) {
+    const std::vector<FoundBuild>& found = app.FoundBuilds();
+    if (found.empty()) return;
+    ImGui::Spacing();
+    const sui::Card card("##bp_files");
+    PluginUi::Heading(ICON_FA_FILE, Tr("files_title"), Tr("files_help"));
+    const char* importLabel = TrId("import_button");
+    const float filesW = sui::MaxTextWidth({Tr("files_col_files"), "32"});
+    const float dateW = sui::MaxTextWidth({Tr("files_col_date"), "2026-12-30"});
+    const bool showDate = ImGui::GetContentRegionAvail().x >= sui::Em() * 32.0f;
+    std::string import;
+    if (const sui::Table table{"##bpFiles", showDate ? 4 : 3, sui::kTableFlags}) {
+        ImGui::TableSetupColumn(TrId("builds_col_name"), ImGuiTableColumnFlags_WidthStretch);
+        ImGui::TableSetupColumn(TrId("files_col_files"), ImGuiTableColumnFlags_WidthFixed, filesW);
+        if (showDate) ImGui::TableSetupColumn(TrId("files_col_date"), ImGuiTableColumnFlags_WidthFixed, dateW);
+        ImGui::TableSetupColumn("##actions", ImGuiTableColumnFlags_WidthFixed, PluginUi::ButtonWidth(importLabel));
+        ImGui::TableHeadersRow();
+        for (size_t i = 0; i < found.size() && i < kMaxFileRows; ++i) {
+            const FoundBuild& b = found[i];
+            const sui::Id id(static_cast<int>(i));
+            ImGui::TableNextRow();
+            ImGui::TableSetColumnIndex(0);
+            ImGui::AlignTextToFramePadding();
+            sui::Clipped(b.author.empty() ? b.name : b.name + "  -  " + b.author);
+            int column = 1;
+            ImGui::TableSetColumnIndex(column++);
+            ImGui::AlignTextToFramePadding();
+            ImGui::Text("%d", static_cast<int>(b.files.size()));
+            if (showDate) {
+                ImGui::TableSetColumnIndex(column++);
+                ImGui::AlignTextToFramePadding();
+                ImGui::TextUnformatted(sui::DateText(b.time).c_str());
+            }
+            ImGui::TableSetColumnIndex(column);
+            const sui::Disabled disabled(app.JobRunning());
+            if (PluginUi::SubtleButton(importLabel)) import = BuildFilePathsText(b.files);
+            PluginUi::Tip(Tr("files_import_tip"));
+        }
+    }
+    if (found.size() > kMaxFileRows) PluginUi::Hint(TrF("files_more", {{"n", std::to_string(found.size() - kMaxFileRows)}}).c_str());
+    if (!import.empty()) app.StartImport(std::move(import));
 }
 
 // ---- saved builds ----
@@ -523,6 +572,7 @@ void BuildFileCard(App& app) {
 
 void DrawTabBuilds(App& app) {
     ImportCard(app);
+    BuildFilesCard(app);
     ImGui::Spacing();
     SavedBuildsCard(app);
     if (app.Active().build) {

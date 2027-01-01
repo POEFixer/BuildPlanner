@@ -1,6 +1,6 @@
 # Build Planner
 
-Current version: 1.1.1
+Current version: 1.1.2
 
 Requires POE2Fixer 366 or newer.
 
@@ -24,19 +24,33 @@ Open the plugin's **Builds** tab and paste one of these (the Paste button reads 
 
 - a link to a build: `pobb.in`, `poe.ninja/poe2/pob/...`, `maxroll.gg/poe2/pob/...`, `poe2db.tw/pob/...`,
   `pastebin.com`, or a character page of the poe.ninja builds ladder;
-- a Mobalytics build: a build guide (`mobalytics.gg/poe-2/builds/...`) or a build on a profile
-  (`mobalytics.gg/poe-2/profile/<author>/builds/...`);
 - a build code exported from Path of Building (PoE2): *Import/Export Build -> Generate -> Copy*;
-- the XML of a Path of Building build.
+- the XML of a Path of Building build;
+- the full path of a build file (`.build`), or the text inside one. See "Build files" below.
 
 The build is imported at once and its hints show right away: no restart is needed. A Maxroll build guide is
 not a build by itself: open the guide's Path of Building link (`maxroll.gg/poe2/pob/...`) and paste that one.
 
-A Mobalytics build becomes one stage per variant, in the author's order and named like the variant (a variant
-without passive points is left out). Its passives, weapon set points, attribute choices, the options picked on
-choice passives, jewels, skills with their support gems and gear come along; anointments, the mods of jewels
-and a third weapon set do not. When Mobalytics changes its site, a link may stop importing until the plugin is
-updated: the Builds tab says so, and the build's Path of Building code, when its author offers one, still works.
+### Build files, and builds from Mobalytics
+
+Mobalytics checks for a web browser now, so its links (`mobalytics.gg/poe-2/...`) do not import: the Builds tab says
+so. Import the build's file instead:
+
+1. Open the build in your browser and download its file under **Build Planner Export**. A guide has one file per
+   variant: download every variant you want to follow.
+2. Open the plugin's **Builds** tab. The build is listed under **Downloaded build files** a moment later; press
+   **Import** in its row.
+
+Files of one build are one row, and each file becomes a stage of the build: the one with the fewest passives
+comes first, and files named after a level or an act stay in that order. The list shows the `.build` files of your Downloads folder and of the game's own Build Planner folder
+(`Documents\My Games\Path of Exile 2\BuildPlanner`). For a file in another folder, paste its full path into the
+import field (Explorer: **Copy as path**; several paths at once are one build). The plugin reads these files only
+on your computer and never changes them.
+
+Files of Maxroll and other build sites work the same way. A file that holds several level ranges becomes one
+stage per range. A build file holds passives, weapon set points, skills with their support gems and gear. It has no
+jewels, and a file of Mobalytics does not say which attribute a "+5 to any Attribute" point takes. Passives
+that the current passive tree no longer has are left out, and the Builds tab says how many.
 
 Imported builds stay in the list until you delete them. Click a build to follow it; rename it to tell your
 builds apart.
@@ -44,7 +58,7 @@ builds apart.
 ![The Builds tab: import, the list of builds, stages, and the game's own Build Planner](Plugins/BuildPlanner/screenshots/tab-builds.png)
 
 Build Planner uses the internet only when you import a link or press **Update tree data**. It sends nothing
-about you or your character.
+about you or your character, and nothing about the files it lists.
 
 ### Leveling builds
 

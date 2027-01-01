@@ -33,6 +33,7 @@ struct GearRow {
     SlotMatch match = SlotMatch::NoBuildItem;
     // Match, but only by the base type (shown::SameBaseOnly).
     bool sameBase = false;
+    bool described = false;                      // Unknown because the author names no item (shown::DescribedOnly)
     std::string equipped;                        // what the character wears: with a Match the item that made it, else
                                                  // what the slot holds ("" nothing / unknown)
     std::string elsewhere;                       // Match in another ring or charm slot: that slot, as a sentence
@@ -58,6 +59,10 @@ const char* VerdictTip(SlotMatch m, bool sameBase = false) {
     case SlotMatch::NoBuildItem: break;
     }
     return "";
+}
+
+const char* VerdictTip(const GearRow& row) {
+    return row.described && row.match == SlotMatch::Unknown ? Tr("gear_described") : VerdictTip(row.match, row.sameBase);
 }
 
 ImU32 VerdictColor(SlotMatch m) {
@@ -90,16 +95,17 @@ void ItemDetails(const BuildItem& item, const GearRow& row, bool showEquipped, b
     ImGui::PushTextWrapPos(0.0f);
     {
         // "Rare Grand Regalia", then the facts that are known, on one wrapped line.
-        std::string facts = RarityText(item.rarity);
+        // An item in the author's words has no rarity to name.
+        std::string facts = shown::DescribedOnly(item) ? std::string() : RarityText(item.rarity);
         if (!item.name.empty() && !item.base.empty()) facts += " " + item.base;
-        const auto add = [&facts](const std::string& part) { facts += "  -  " + part; };
+        const auto add = [&facts](const std::string& part) { facts += (facts.empty() ? "" : "  -  ") + part; };
         if (item.quality > 0) add(TrF("gear_quality", {{"n", std::to_string(item.quality)}}));
         if (const int sockets = shown::CountSockets(item.sockets); sockets > 0) add(TrF("gear_sockets", {{"n", std::to_string(sockets)}}));
         if (item.itemLevel > 0) add(TrF("gear_item_level", {{"n", std::to_string(item.itemLevel)}}));
         if (item.levelReq > 0) add(TrF("gear_level_req", {{"n", std::to_string(item.levelReq)}}));
         if (item.corrupted) add(Tr("gear_corrupted"));
         const sui::TextColor c(dim);
-        ImGui::TextUnformatted(facts.c_str());
+        if (!facts.empty()) ImGui::TextUnformatted(facts.c_str());
     }
     if (!item.runes.empty()) {
         std::string runes;
@@ -130,7 +136,7 @@ void ItemDetails(const BuildItem& item, const GearRow& row, bool showEquipped, b
         ImGui::Dummy(ImVec2(1.0f, ruleGap * 0.5f));
         if (showVerdict && row.match != SlotMatch::NoBuildItem) {
             const sui::TextColor c(VerdictColor(row.match));
-            ImGui::TextUnformatted(VerdictTip(row.match, row.sameBase));
+            ImGui::TextUnformatted(VerdictTip(row));
         }
         const sui::TextColor c(dim);
         if (!row.elsewhere.empty()) ImGui::TextUnformatted(row.elsewhere.c_str());
@@ -235,8 +241,8 @@ void GearGrid(const char* id, const std::vector<GearRow>& rows, const StoredBuil
             } else {
                 sui::Pill(VerdictText(row.match, row.sameBase), VerdictColor(row.match));
             }
-            if (row.elsewhere.empty()) PluginUi::Tip(VerdictTip(row.match, row.sameBase));
-            else PluginUi::Tip((VerdictTip(row.match, row.sameBase) + ("\n" + row.elsewhere)).c_str());
+            if (row.elsewhere.empty()) PluginUi::Tip(VerdictTip(row));
+            else PluginUi::Tip((VerdictTip(row) + ("\n" + row.elsewhere)).c_str());
         }
         ImGui::SetCursorPos(ImVec2(x0, y + rowH));
 
@@ -293,8 +299,10 @@ void DrawTabGear(App& app) {
         row.equipped = slot.match == SlotMatch::Match ? slot.matched : slot.equipped;
         if (slot.match == SlotMatch::Match && slot.wornIn != info.slot)
             row.elsewhere = TrF("gear_other_slot", {{"slot", GearSlotText(slot.wornIn)}});
-        if (slot.itemIndex < static_cast<int>(build->items.size()))
+        if (slot.itemIndex < static_cast<int>(build->items.size())) {
             row.sameBase = shown::SameBaseOnly(build->items[static_cast<size_t>(slot.itemIndex)], slot.match, slot.matched);
+            row.described = shown::DescribedOnly(build->items[static_cast<size_t>(slot.itemIndex)]);
+        }
         worn.push_back(std::move(row));
     }
     // Tree jewels are numbered once, in the stage's tree order (its sockets that hold a jewel, sorted by node id),

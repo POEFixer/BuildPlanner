@@ -36,6 +36,9 @@
     <ClCompile Include="src\core\BuildFile.cpp">
       <Filter>src\core</Filter>
     </ClCompile>
+    <ClCompile Include="src\core\BuildFileImport.cpp">
+      <Filter>src\core</Filter>
+    </ClCompile>
     <ClCompile Include="src\core\BuildStore.cpp">
       <Filter>src\core</Filter>
     </ClCompile>
@@ -168,6 +171,9 @@
   </ItemGroup>
   <ItemGroup>
     <ClInclude Include="src\core\BuildFile.h">
+      <Filter>src\core</Filter>
+    </ClInclude>
+    <ClInclude Include="src\core\BuildFileImport.h">
       <Filter>src\core</Filter>
     </ClInclude>
     <ClInclude Include="src\core\BuildStore.h">

@@ -49,9 +49,10 @@
 // Failure is closed: a failed import changes nothing (ImportFromText) and names the cause:
 //   - MobalyticsNotFound: error "NOT_FOUND", or no document;
 //   - MobalyticsPrivate: error "UNAUTHORIZED" or "FORBIDDEN" (a private build or a draft);
-//   - MobalyticsFormat: an answer this plugin cannot read: HTTP 4xx but 429 (400 = the query was
-//     refused, a GraphQL validation error; 403 = a browser check; Http keeps no body of such an answer,
-//     so the detail is its status), a redirect, an HTML page, no JSON, an answer over
+//   - MobalyticsBrowserCheck: HTTP 403, a check only a web browser passes (the site has one in front of its
+//     endpoint since 2027-01-01 at the latest); the text sends the player to the build's file (BuildFileImport.h);
+//   - MobalyticsFormat: an answer this plugin cannot read: HTTP 4xx but 403 and 429 (400 = the query was
+//     refused, a GraphQL validation error; Http keeps no body of such an answer, so the detail is its status), a redirect, an HTML page, no JSON, an answer over
 //     kMobalyticsMaxBytes, GraphQL "errors" without the document, a path of the query missing from the
 //     answer, another error code;
 //   - MobalyticsDownload: no answer (the network), 5xx, or a transport failure after the status line

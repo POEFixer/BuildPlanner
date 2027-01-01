@@ -14,6 +14,7 @@
 
 #include <nlohmann/json.hpp>
 
+#include "BuildFileImport.h"
 #include "BuildStore.h"   // Utf8Clamp
 #include "GemData.h"
 #include "Mobalytics.h"
@@ -1166,6 +1167,14 @@ Classified ClassifyImpl(std::string_view text) {
         c.kind = InputKind::PobXml;
         return c;
     }
+    if (LooksLikeBuildFile(t)) {
+        c.kind = InputKind::BuildFileText;
+        return c;
+    }
+    if (!BuildFilePaths(t).empty()) {
+        c.kind = InputKind::BuildFilePath;
+        return c;
+    }
     return ClassifyLink(t);
 }
 
@@ -1860,7 +1869,9 @@ bool StartsImport(InputKind kind) {
     case InputKind::PoeNinjaCharacter:
     case InputKind::MobalyticsFeatured:
     case InputKind::MobalyticsById:
-    case InputKind::MobalyticsBySlug: return true;
+    case InputKind::MobalyticsBySlug:
+    case InputKind::BuildFileText:
+    case InputKind::BuildFilePath: return true;
     default: return false;
     }
 }
@@ -2014,14 +2025,13 @@ ImportResult ImportFromText(std::string_view text, const std::atomic<bool>* canc
         case InputKind::Empty: return fail(ImportProblem::Empty, "nothing to import");
         case InputKind::Unknown:
             return fail(ImportProblem::Unrecognized,
-                        "not a Path of Building code, PoB XML or a pobb.in / poe.ninja / maxroll / poe2db / pastebin / mobalytics link");
+                        "not a Path of Building code, PoB XML, a .build file or a pobb.in / poe.ninja / maxroll / poe2db / pastebin / mobalytics link");
         case InputKind::MobalyticsPoe1:
             return fail(ImportProblem::MobalyticsPoe1,
-                        "a Path of Exile 1 page on Mobalytics: paste a Path of Exile 2 build (mobalytics.gg/poe-2/...)");
+                        "a Path of Exile 1 page on Mobalytics: a Path of Exile 2 build is needed (mobalytics.gg/poe-2/...)");
         case InputKind::MobalyticsNotBuild:
             return fail(ImportProblem::MobalyticsNotBuild,
-                        "a Mobalytics page that is no build: open a build (mobalytics.gg/poe-2/builds/... or a profile's build) and "
-                        "paste its address, or paste the build's Path of Building code");
+                        "a Mobalytics page that is no build: download the build's file there, or paste its Path of Building code");
         case InputKind::MaxrollGuide:
             return fail(ImportProblem::MaxrollGuide,
                         "a maxroll build guide or planner link holds no Path of Building code: open the guide's Path of Building "
@@ -2057,6 +2067,12 @@ ImportResult ImportFromText(std::string_view text, const std::atomic<bool>* canc
         case InputKind::MobalyticsBySlug:
             r.source = Utf8Clamp(t, kMaxSourceBytes);
             if (!ImportMobalytics(c, cancel, http, gems, tree, r)) return fail(r.problem, r.detail);
+            break;
+        case InputKind::BuildFileText:
+            if (!ImportBuildFiles({BuildFileText{{}, std::string(t)}}, gems, tree, r, cancel)) return fail(r.problem, r.detail);
+            break;
+        case InputKind::BuildFilePath:
+            if (!ImportBuildFilePaths(BuildFilePaths(t), gems, tree, r, cancel)) return fail(r.problem, r.detail);
             break;
         }
         bool anyNodes = false;

@@ -80,7 +80,7 @@ public:
     // build, it is taken out again, the store is as before, *tooLarge is set and "" returned.
     std::string AddWithinLimit(const BuildData& build, const std::string& source, int64_t importedAt,
                                std::vector<std::string>* warnings, bool* tooLarge,
-                               size_t maxFileBytes = kMaxStoreFileBytes);
+                               size_t maxFileBytes = kMaxStoreFileBytes, const std::string& name = std::string());
     // The size of ToJsonText(), counted without building the text (no allocation).
     size_t FileBytes() const noexcept;
 
